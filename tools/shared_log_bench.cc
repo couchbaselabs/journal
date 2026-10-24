@@ -4,6 +4,8 @@
 // percentiles, plus the flush-path breakdown from GetStats.
 #include "wal/shared/shared_log.h"
 
+#include <sys/resource.h>
+
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -69,6 +71,17 @@ Percentiles pct(std::vector<uint32_t>& v) {
     }
     p.mean = s / double(v.size());
     return p;
+}
+
+// User plus system CPU time of the whole process in microseconds, so the
+// flushers, the maintenance thread and the trimmer count too.
+uint64_t cpuUs() {
+    rusage ru{};
+    getrusage(RUSAGE_SELF, &ru);
+    auto us = [](const timeval& tv) {
+        return uint64_t(tv.tv_sec) * 1000000 + uint64_t(tv.tv_usec);
+    };
+    return us(ru.ru_utime) + us(ru.ru_stime);
 }
 
 void usage() {
@@ -223,11 +236,13 @@ int main(int argc, char** argv) {
     go.store(true);
     std::this_thread::sleep_for(std::chrono::seconds(a.warmupSeconds));
     auto before = log->GetStats();
+    const uint64_t cpuBefore = cpuUs();
     auto start = Clock::now();
     recording.store(true);
     std::this_thread::sleep_for(std::chrono::seconds(a.seconds));
     recording.store(false);
     double secs = std::chrono::duration<double>(Clock::now() - start).count();
+    const uint64_t cpu = cpuUs() - cpuBefore;
     auto after = log->GetStats();
     stop.store(true);
     for (auto& t : threads) {
@@ -277,6 +292,9 @@ int main(int argc, char** argv) {
            p.p99,
            p.p999,
            p.max);
+    printf("  cpu           %10.1f us/append  (%.2f cores)\n",
+           totOps ? double(cpu) / double(totOps) : 0.0,
+           double(cpu) / 1e6 / secs);
     if (chunks) {
         printf("  flush path    chunks=%llu write avg=%.0fus max=%lluus | "
                "sync avg=%.0fus max=%lluus | sealwait avg=%.0fus max=%lluus "

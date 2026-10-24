@@ -42,6 +42,11 @@ std::vector<Seen> parseChunk(const ChunkRing::Flush& f, uint32_t epoch) {
         auto rc = CheckRecord(p + off, len - off, f.Base() + off, 0, rec, stop);
         if (rc == RecordCheck::Valid) {
             EXPECT_EQ(epoch, rec.header.Epoch);
+            if (rec.header.StreamId == PadStreamId) {
+                EXPECT_EQ(0u, rec.header.Len);
+                off += rec.size;
+                continue;
+            }
             out.push_back({rec.header.StreamId,
                            rec.header.TxnSeq,
                            f.Base() + off,
@@ -302,14 +307,15 @@ TEST(ChunkRingTest, ManyWritersAndOutOfOrderFlushersLoseNothing) {
             auto recs = parseChunk(*f, 3);
             std::this_thread::sleep_for(std::chrono::microseconds(rng() % 300));
             const LSN base = f->Base();
-            const LSN end = recs.empty() ? base : recs.back().end;
+            const LSN end = base + f->Bytes().Len();
+            const LSN lastEnd = recs.empty() ? base : recs.back().end;
             EXPECT_FALSE(recs.empty());
             ring->Publish(std::move(*f), Status::OK());
             const LSN durable = ring->Durable();
             std::lock_guard<std::mutex> lk(seenMutex);
             // In-order publication: our chunk is durable once Publish
             // returns, and so is everything before it.
-            EXPECT_GE(durable, end);
+            EXPECT_GE(durable, lastEnd);
             chunks.emplace_back(base, end);
             seen.insert(seen.end(), recs.begin(), recs.end());
             flushCount++;
@@ -362,4 +368,42 @@ TEST(ChunkRingTest, ManyWritersAndOutOfOrderFlushersLoseNothing) {
     ring->AddStats(st);
     EXPECT_EQ(flushCount.load(), chunks.size());
     EXPECT_GT(st.NAppends, 0u);
+}
+
+TEST(ChunkRingTest, AChunkEndingOnABlockBoundaryGetsAPadRecord) {
+    auto ring = makeRing();
+    std::string body(BlockSize - RecordHeaderSize, 'p');
+    RecordSpan s{};
+    ASSERT_TRUE(ring->Append(1, 0, FirstFragment | LastFragment, body, s));
+    ASSERT_EQ(SegmentHeaderSize + BlockSize, s.end);
+    auto f = ring->TryClaim(ChunkRing::Urgency::Now);
+    ASSERT_TRUE(f);
+    EXPECT_EQ(2 * BlockSize, f->Bytes().Len()) << "record block plus pad";
+    const auto* p =
+            reinterpret_cast<const std::byte*>(f->Bytes().Data()) + BlockSize;
+    ParsedRecord rec{};
+    RecoveryStop stop{};
+    ASSERT_EQ(RecordCheck::Valid,
+              CheckRecord(p, BlockSize, f->Base() + BlockSize, 0, rec, stop));
+    EXPECT_EQ(PadStreamId, rec.header.StreamId);
+    EXPECT_EQ(Pad, rec.header.Flags);
+    EXPECT_EQ(0u, rec.header.Len);
+    EXPECT_EQ(3u, rec.header.Epoch);
+    EXPECT_EQ(1u, parseChunk(*f, 3).size());
+    ring->Publish(std::move(*f), Status::OK());
+    EXPECT_EQ(s.end + RecordHeaderSize, ring->Durable());
+
+    // An exact fit has no room for one and needs none.
+    auto ring2 = makeRing();
+    std::string quarter(ChunkSize / 4 - RecordHeaderSize, 'q');
+    for (int i = 0; i < 4; i++) {
+        ASSERT_TRUE(
+                ring2->Append(1, i, FirstFragment | LastFragment, quarter, s));
+    }
+    auto f2 = ring2->TryClaim(ChunkRing::Urgency::Now);
+    ASSERT_TRUE(f2);
+    EXPECT_EQ(ChunkSize, f2->Bytes().Len());
+    EXPECT_EQ(4u, parseChunk(*f2, 3).size());
+    ring2->Publish(std::move(*f2), Status::OK());
+    EXPECT_EQ(s.end, ring2->Durable());
 }

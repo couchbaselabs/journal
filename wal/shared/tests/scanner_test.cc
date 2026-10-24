@@ -54,6 +54,9 @@ protected:
         std::vector<Rec> out;
         auto s = d.Scan(from, bound);
         for (; s->Valid(); s->Next()) {
+            if (s->Header().StreamId == PadStreamId) {
+                continue;
+            }
             out.push_back({s->Begin(),
                            s->End(),
                            s->Header().StreamId,
@@ -309,4 +312,64 @@ TEST_F(ScannerTest, ReadFailureIsReported) {
     std::unique_ptr<LogDirectory> failed;
     EXPECT_EQ(Status::IOError,
               LogDirectory::Open(config, failed, rec).ErrorCode());
+}
+
+TEST_F(ScannerTest, AChunkReachingIntoTheSegmentTailIsReadWhole) {
+    auto d = open();
+    std::vector<Rec> want;
+    // Fifteen chunks of one record take the next base to where a whole
+    // chunk still fits but its first record ends, on a block boundary,
+    // past the point where no chunk could start.
+    LSN base = d->Start(), end = 0;
+    for (int i = 0; i < 15; i++) {
+        std::vector<Rec> filler;
+        ASSERT_TRUE(d->Write(
+                base, chunk(base, {std::string(61000, 'f')}, 1, filler, end)));
+        want.push_back(filler[0]);
+        base = geometry().NextChunkBase(end);
+    }
+    ASSERT_LE(base + config.ChunkSize, geometry().SegmentStart(1));
+    const size_t n = want.size();
+    std::string first(geometry().MaxFragmentPayload(), 'a');
+    ASSERT_TRUE(d->Write(base, chunk(base, {first, "b", "c"}, 1, want, end)));
+    ASSERT_EQ(0u, want[n].end % BlockSize);
+    ASSERT_GT(want[n].end, geometry().SegmentStart(1) - config.ChunkSize);
+
+    std::unique_ptr<Scanner> s;
+    expectSame(want, scanAll(*d, d->Start(), InvalidLSN, &s));
+    EXPECT_EQ(end, s->Tail());
+    // A reader starting at that boundary sees the rest of the chunk too.
+    expectSame({want[n + 1], want[n + 2]},
+               scanAll(*d, want[n].end, InvalidLSN));
+    d.reset();
+    d = open();
+    EXPECT_EQ(end, rec.tail) << "recovery tracks the chunk through the tail";
+}
+
+TEST_F(ScannerTest, AChunkTornAtABlockBoundaryIsSealedWithAPad) {
+    auto d = open();
+    std::vector<Rec> want, ghost;
+    LSN base = d->Start(), end = 0;
+    // The chunk's first record ends on a block boundary; the next block
+    // never landed, but a later block of the same chunk did.
+    std::string first(BlockSize - RecordHeaderSize, 'a');
+    ASSERT_TRUE(d->Write(base, chunk(base, {first}, 1, want, end)));
+    ASSERT_EQ(base + BlockSize, end);
+    LSN ghostAt = base + 2 * BlockSize, unused = 0;
+    ASSERT_TRUE(d->Write(ghostAt, chunk(ghostAt, {"ghost"}, 1, ghost, unused)));
+
+    std::unique_ptr<Scanner> s;
+    expectSame(want, scanAll(*d, base, InvalidLSN, &s));
+    EXPECT_EQ(end, s->Tail());
+    d.reset();
+
+    d = open();
+    EXPECT_EQ(end + RecordHeaderSize, rec.tail) << "pad record at the tail";
+    EXPECT_EQ(2u, rec.manifest.epoch);
+    // The pad carries the new epoch, so the next life starts past it and
+    // the block the torn chunk left beyond it is a ghost.
+    expectSame(want, scanAll(*d, base, InvalidLSN, &s));
+    EXPECT_EQ(end + RecordHeaderSize, s->Tail());
+    EXPECT_EQ(RecoveryStop::OlderEpoch, s->Stop());
+    EXPECT_EQ(2u, s->MaxEpoch());
 }

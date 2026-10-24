@@ -89,8 +89,19 @@ carries the restart epoch. `MANIFEST` holds the epoch, the next stream id,
 and `{id, name, keepFrom}` per stream; it is replaced atomically at Open,
 stream creation and drop, before every reclaim, and at shutdown.
 
-Recovery scans from the oldest segment and stops at the first position
-that is not a record, chunk padding, or the unused end of a segment:
+A chunk whose records end exactly on a block boundary, short of its
+capacity, is closed with an empty pad record (stream id `~0`, the `Pad`
+flag shwal reserved). Without it recovery could not tell that end from a
+chunk torn at the same block, because a chunk may run past the point in a
+segment where no new chunk can start. Open writes the same pad at a
+block-aligned recovered tail inside a torn chunk, stamped with the new
+epoch.
+
+Recovery scans from the oldest segment, deriving each chunk's extent from
+the segment start, exact fits, padding and pad records, and stops at the
+first position that is not a record, chunk padding, or the unused end of a
+segment (which only the placement rule at a derived chunk boundary can
+name):
 
 - `Unwritten`: a zero block where a chunk should start. With several
   writes in flight a later chunk can land before an earlier one; nothing

@@ -35,9 +35,15 @@ inline constexpr uint64_t AlignUp(uint64_t v, uint64_t a) {
 enum RecordFlags : uint16_t {
     FirstFragment = 1u << 0,
     LastFragment = 1u << 1,
-    // 1 << 2 (pad) and 1 << 3 (stream registration) were defined by shwal v1
-    // and never written. Keep them unused.
+    // An empty record closing a chunk whose records end exactly on a block
+    // boundary short of its capacity. Recovery could not otherwise tell
+    // that end from a chunk torn at the same block. shwal v1 reserved the
+    // bit and never wrote it; 1 << 3 (stream registration) stays unused.
+    Pad = 1u << 2,
 };
+
+// StreamId of a Pad record. No stream is ever given this id.
+inline constexpr uint32_t PadStreamId = ~0u;
 
 #pragma pack(push, 1)
 struct RecordHeader {

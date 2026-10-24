@@ -143,6 +143,21 @@ void ChunkRing::rotate(Chunk& closing) {
     while (n.pins.load(std::memory_order_seq_cst) != 0) {
         CpuRelax();
     }
+    // A block-aligned end short of capacity gets an empty pad record, so
+    // recovery can tell it from a chunk torn at that block (see
+    // RecordFlags::Pad). The closer owns [end, capacity): no copy races it.
+    if (closing.end % BlockSize == 0 && closing.end < geometry.chunkSize) {
+        EncodeRecord(closing.data + closing.end,
+                     closing.base + closing.end,
+                     PadStreamId,
+                     0,
+                     Pad,
+                     epoch,
+                     Slice());
+        closing.end += RecordHeaderSize;
+        closing.committed.fetch_add(RecordHeaderSize,
+                                    std::memory_order_release);
+    }
     n.base = geometry.NextChunkBase(closing.base + closing.end);
     n.end = 0;
     n.committed.store(0, std::memory_order_relaxed);

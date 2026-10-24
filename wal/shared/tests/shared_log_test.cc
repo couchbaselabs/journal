@@ -204,10 +204,11 @@ TEST_F(SharedLogTest, DestructorDrainsEverythingAppended) {
     }
     auto log = open();
     auto st = log->GetStats();
-    EXPECT_EQ(last, st.RecoveredTail);
+    EXPECT_GE(st.RecoveredTail, last);
+    EXPECT_LE(st.RecoveredTail, AlignUp(last, BlockSize));
     EXPECT_EQ(RecoveryStop::Unwritten, st.RecoveryStopReason);
     // Nothing new yet: durable sits at the first chunk base past the tail.
-    EXPECT_EQ(geometry().NextChunkBase(last), st.Durable);
+    EXPECT_EQ(geometry().NextChunkBase(st.RecoveredTail), st.Durable);
     EXPECT_EQ(st.Durable, log->Durable());
 }
 

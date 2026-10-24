@@ -120,6 +120,13 @@ struct Scanner::Impl {
 
     LSN pos;
     LSN tail;
+    // Base of the chunk the cursor is in. Known when the scan started at a
+    // chunk base (recovery): every later boundary follows from the records
+    // (padding, an exact fit, a pad record) and the placement rule, so an
+    // aligned non-record position inside a chunk is a tear, not a segment
+    // end. A reader starting mid-chunk cannot derive it and does not need
+    // to: nothing below its bound is torn.
+    std::optional<LSN> chunkStart;
     uint32_t maxEpoch{0};
     bool valid{false};
     bool reachedBound{false};
@@ -132,7 +139,8 @@ struct Scanner::Impl {
          const std::string& dir,
          const Geometry& geometry,
          LSN from,
-         LSN bound)
+         LSN bound,
+         bool fromChunkBase)
         : fs(fs),
           dir(dir),
           geometry(geometry),
@@ -140,11 +148,29 @@ struct Scanner::Impl {
           window(geometry.chunkSize + BlockSize),
           pos(from),
           tail(from) {
+        if (fromChunkBase) {
+            chunkStart = from;
+        }
     }
 
     void end(RecoveryStop why) {
         valid = false;
         stop = why;
+    }
+
+    // The scan ended right after a record that ends on a block boundary
+    // inside a chunk: the chunk was torn there (or never continued), and
+    // the next life must not start writing at that same boundary unmarked.
+    bool stoppedInsideChunk() const {
+        return chunkStart && !valid && status && !reachedBound && pos == tail &&
+               pos != *chunkStart;
+    }
+
+    void moveToChunk(LSN base) {
+        pos = base;
+        if (chunkStart) {
+            chunkStart = base;
+        }
     }
 
     void fail(Status s) {
@@ -198,17 +224,13 @@ struct Scanner::Impl {
                 reachedBound = true;
                 return;
             }
+            if (chunkStart && pos == *chunkStart + geometry.chunkSize) {
+                // An exact fit: the next chunk is where the placement rule
+                // puts it, possibly in the next segment.
+                moveToChunk(geometry.NextChunkBase(pos));
+            }
             const uint64_t seg = geometry.SegmentOf(pos);
             const LSN segEnd = geometry.SegmentStart(seg + 1);
-            if (pos % BlockSize == 0) {
-                // Only the writer's placement rule can say whether this is
-                // the unused end of a segment or a chunk boundary.
-                const LSN nextBase = geometry.NextChunkBase(pos);
-                if (nextBase != pos) {
-                    pos = nextBase;
-                    continue;
-                }
-            }
             if (fileSegment != seg && !openSegment(seg)) {
                 return;
             }
@@ -235,7 +257,9 @@ struct Scanner::Impl {
                 valid = true;
                 return;
             case RecordCheck::Padding:
-                pos += current.size;
+                // Padding only ever ends a chunk; the next one starts where
+                // the placement rule puts it.
+                moveToChunk(geometry.NextChunkBase(pos + current.size));
                 continue;
             case RecordCheck::NeedMore:
                 if (windowStart == pos &&
@@ -250,6 +274,15 @@ struct Scanner::Impl {
                 }
                 continue;
             case RecordCheck::Stop:
+                if (!chunkStart && pos % BlockSize == 0) {
+                    // Without chunk extents only the placement rule can say
+                    // whether this is the unused end of a segment.
+                    const LSN nextBase = geometry.NextChunkBase(pos);
+                    if (nextBase != pos) {
+                        pos = nextBase;
+                        continue;
+                    }
+                }
                 end(why);
                 return;
             }
@@ -393,6 +426,9 @@ struct LogDirectory::Impl {
     // record in front of the next life's chunks. One block, only when
     // needed.
     Status cleanTail(LSN tail);
+    // Writes a pad record at a block-aligned tail that sits inside a torn
+    // chunk, so the boundary the next life starts at is a derivable one.
+    Status sealTail(LSN tail, uint32_t epoch);
 
     // Creates (or adopts) segment `id` and opens its write handle.
     Status prepareSegment(uint64_t id, bool prewrite);
@@ -468,6 +504,28 @@ Status LogDirectory::Impl::cleanTail(LSN tail) {
     }
     memset(block.data + inBlock, 0, BlockSize - inBlock);
     s = f->Write(geometry.OffsetInSegment(blockStart), block.data, BlockSize);
+    if (s) {
+        s = f->Sync();
+    }
+    Status closed = f->Close();
+    return s ? closed : s;
+}
+
+Status LogDirectory::Impl::sealTail(LSN tail, uint32_t epoch) {
+    auto f = config.FS.MakeFile(segmentPath(geometry.SegmentOf(tail)));
+    Status s = f->Open(File::ReadWrite);
+    if (!s) {
+        return s;
+    }
+    AlignedBuffer block(BlockSize);
+    EncodeRecord(reinterpret_cast<std::byte*>(block.data),
+                 tail,
+                 PadStreamId,
+                 0,
+                 Pad,
+                 epoch,
+                 Slice());
+    s = f->Write(geometry.OffsetInSegment(tail), block.data, BlockSize);
     if (s) {
         s = f->Sync();
     }
@@ -815,7 +873,7 @@ Status LogDirectory::Open(const SharedLogConfig& config,
         const LSN start = impl->geometry.SegmentStart(listing.live.front()) +
                           SegmentHeaderSize;
         Scanner scan(std::make_unique<Scanner::Impl>(
-                config.FS, impl->dir, impl->geometry, start, InvalidLSN));
+                config.FS, impl->dir, impl->geometry, start, InvalidLSN, true));
         for (scan.impl->advance(); scan.Valid(); scan.Next()) {
         }
         if (!scan.GetStatus()) {
@@ -824,7 +882,15 @@ Status LogDirectory::Open(const SharedLogConfig& config,
         rec.tail = scan.Tail();
         rec.stop = scan.Stop();
         scannedEpoch = scan.MaxEpoch();
-        s = impl->cleanTail(rec.tail);
+        if (rec.tail % BlockSize != 0) {
+            s = impl->cleanTail(rec.tail);
+        } else if (scan.impl->stoppedInsideChunk()) {
+            // The pad carries this life's epoch, so whatever the torn chunk
+            // left beyond it reads as a ghost.
+            s = impl->sealTail(rec.tail,
+                               std::max(rec.manifest.epoch, scannedEpoch) + 1);
+            rec.tail += RecordHeaderSize;
+        }
         if (!s) {
             return s;
         }
@@ -867,7 +933,7 @@ void LogDirectory::Reclaim(LSN keepFrom, Manifest snapshot) {
 
 std::unique_ptr<Scanner> LogDirectory::Scan(LSN from, LSN bound) const {
     std::unique_ptr<Scanner> scan(new Scanner(std::make_unique<Scanner::Impl>(
-            impl->config.FS, impl->dir, impl->geometry, from, bound)));
+            impl->config.FS, impl->dir, impl->geometry, from, bound, false)));
     scan->impl->advance();
     return scan;
 }

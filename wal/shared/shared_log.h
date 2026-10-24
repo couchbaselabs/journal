@@ -125,4 +125,87 @@ struct SharedLogStats {
     RecoveryStop RecoveryStopReason{RecoveryStop::EmptyLog};
 };
 
+namespace shared_log {
+struct StreamEntry;
+}
+
+class SharedLog;
+
+// One instance's view of the shared log. Created by SharedLog::OpenStream.
+// Thread-safe: any number of threads may Append to one stream.
+//
+// Destroying a Stream closes it: the name becomes free for the next owner and
+// its records stay pinned at its last Trim point, across restarts too, until
+// it is reopened or dropped.
+class Stream {
+public:
+    ~Stream();
+    Stream(const Stream&) = delete;
+    Stream& operator=(const Stream&) = delete;
+
+    // Appends one logical record. Payloads larger than one chunk are split
+    // into fragments and reassembled on read; a crash between fragments
+    // drops the whole record. Returns the LSN just past the record.
+    //
+    // Wait-free in the common case. Blocks only when every chunk is sealed
+    // or in flight. Fails only once the log has failed (see WaitDurable).
+    Status Append(Slice payload, LSN& end);
+
+    // End of this stream's last appended record (0 if none since open).
+    LSN Tail() const;
+
+    // Returns once Durable() >= lsn. The caller becomes the flush leader when
+    // no flush is running, so a lone writer pays exactly one device write.
+    // After a write error the log is failed for good: Durable() stops and
+    // this returns the latched error instead of pretending the data is safe.
+    Status WaitDurable(LSN lsn) const;
+
+private:
+    friend class SharedLog;
+    Stream(std::shared_ptr<SharedLog> log, shared_log::StreamEntry& entry);
+
+    // Keeps the log alive for as long as any stream exists, so a Stream can
+    // never outlive the log it points into.
+    std::shared_ptr<SharedLog> log;
+    shared_log::StreamEntry& entry;
+};
+
+class SharedLog : public std::enable_shared_from_this<SharedLog> {
+public:
+    // Recovers the existing log in config.Path (finds the tail, loads the
+    // stream registry, starts a new epoch), then starts the flusher and
+    // segment-maintenance threads.
+    static Status Open(SharedLogConfig config, std::shared_ptr<SharedLog>& out);
+
+    // Runs when the last Stream and the last caller reference are gone.
+    // Writes out everything appended, then joins the threads.
+    ~SharedLog();
+    SharedLog(const SharedLog&) = delete;
+    SharedLog& operator=(const SharedLog&) = delete;
+
+    // Opens the stream called `name`, registering it durably if new. Stream
+    // ids are persisted in the manifest, so a name maps to the same records
+    // across restarts. Invalid if the stream is already open: two owners
+    // would trim and replay each other's records.
+    Status OpenStream(std::string_view name, std::unique_ptr<Stream>& out);
+
+    // Forgets a closed stream for good: it stops pinning the log and its
+    // records become unreachable. Invalid if the stream is open; OK if the
+    // name is unknown (dropping twice is harmless).
+    Status DropStream(std::string_view name);
+
+    // Everything below this LSN is durable.
+    LSN Durable() const;
+    // Oldest LSN still on disk.
+    LSN Start() const;
+
+    SharedLogStats GetStats() const;
+
+private:
+    friend class Stream;
+    struct Impl;
+    explicit SharedLog(std::unique_ptr<Impl> impl);
+    std::unique_ptr<Impl> impl;
+};
+
 } // namespace magma

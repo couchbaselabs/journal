@@ -1,0 +1,139 @@
+# SharedLog
+
+One write-ahead log shared by every magma instance in a process. Each
+instance owns a `Stream`. Appends from all streams land in one ring of
+in-memory chunks with a single atomic reservation, one device write makes
+every append in a chunk durable, and durability is published in LSN order.
+
+`shared_log.h` is the only public header. The rest of this directory is
+internal and moves into magma as `magma/wal/shared/` unchanged.
+
+## Using it
+
+```cpp
+SharedLogConfig cfg;
+cfg.Path = "/data/@shared_wal";
+std::shared_ptr<SharedLog> log;
+Status s = SharedLog::Open(cfg, log);          // recovers, starts threads
+
+std::unique_ptr<Stream> stream;
+s = log->OpenStream("kvstore-17", stream);     // stable id across restarts
+
+std::unique_ptr<StreamReader> reader;          // recovery
+s = stream->NewReader(checkpointLsn, reader);
+for (; reader->Valid(); reader->Next()) {
+    apply(reader->Begin(), reader->End(), reader->Payload());
+}
+s = reader->GetStatus();
+
+LSN end;
+s = stream->Append(Slice(batch), end);         // wait-free reservation
+s = stream->WaitDurable(end);                  // group commit; may lead
+
+stream->Trim(oldestNeededLsn);                 // reclaim happens off-thread
+uint64_t live = stream->RetainedBytes();       // drives magma's MaxWALSize
+```
+
+An `LSN` is a byte position: `segmentId * SegmentSize + offset`. It never
+changes and the difference of two LSNs is a byte count. Per-thread staging
+belongs to the caller; the log takes one `Slice` per logical record and
+fragments anything larger than a chunk.
+
+## Modules
+
+| Module | Owns |
+|---|---|
+| `SharedLog`, `Stream`, `StreamReader` (`shared_log.cc`) | The stream table (name, id, keepFrom, tail), fragmentation and reassembly, the leader/follower group-commit loop, the flusher threads, Open ordering |
+| `ChunkRing` | Chunk states, generation pins, closer election, backpressure, the batch window, the claim lock, in-order publication, the failure latch, `Durable()` |
+| `LogDirectory`, `Scanner` | File names, segment headers, prewrite, the recycle pool, DSync against FDataSync, atomic manifest replace, reclaim order, the maintenance thread, the record cursor with its stop rules |
+| `format.h` | Byte layout and `Geometry`, the one placement rule both writer and reader use |
+
+The call chain from `Append` to the device is `shared_log.cc`, then
+`chunk_ring.cc` for the reservation; the flush loop in `shared_log.cc`
+claims a chunk from the ring and hands it to `log_directory.cc`.
+
+## Write path
+
+`Append` reserves with one `fetch_add` on the active chunk, copies, and
+counts the bytes as committed. The reservation that crosses the chunk's
+capacity is its unique closer: it rotates the next slot in and seals this
+one. A slot is never reused while a writer holds a pin on it, and `rotate`
+publishes the new generation before draining pins, so a writer descheduled
+between reading the active index and reserving can only see a generation
+mismatch and retry.
+
+`WaitDurable` leads when no flush is running: it claims the oldest chunk
+with data (`Urgency::Now` ignores the batch window), writes it, and
+publishes it once every earlier generation has published. Otherwise it
+spins briefly and then sleeps on the ring's publish sequence. Background
+flushers run the same claim path with `Urgency::Batched`, which holds a
+chunk open for `MinFlushInterval` or until `MinFlushBytes` (the byte floor
+expires after eight intervals). They spin 256 times before sleeping, so
+the next write starts the instant a chunk has data. Up to `NumFlushers`
+writes are in flight at once; the claim lock is only ever `try_lock`ed.
+
+Chunk writes go through a handle opened `O_DSYNC` (and `O_DIRECT` when
+`UseDirectIO`), the same kernel path as `pwritev2(RWF_DSYNC)`, or are
+followed by `fdatasync` under `WALDurability::FDataSync`. The maintenance
+thread builds the next segment once the current one is a quarter used:
+rename from the recycle pool or allocate and prewrite, write the header,
+sync, rename into place, sync the directory. A write error latches:
+`Append` and `WaitDurable` return it and `Durable()` stops.
+
+## On disk
+
+Segments are byte-compatible with shwal v1 (same magic, 32-byte record
+header, 4 KiB segment header, 8-byte record alignment, chunks padded to
+4 KiB and never straddling a segment). The header word shwal reserved now
+carries the restart epoch. `MANIFEST` holds the epoch, the next stream id,
+and `{id, name, keepFrom}` per stream; it is replaced atomically at Open,
+stream creation and drop, before every reclaim, and at shutdown.
+
+Recovery scans from the oldest segment and stops at the first position
+that is not a record, chunk padding, or the unused end of a segment:
+
+- `Unwritten`: a zero block where a chunk should start. With several
+  writes in flight a later chunk can land before an earlier one; nothing
+  past the hole was ever acknowledged.
+- `StaleBytes`: a header whose LSN is not its own position (a recycled
+  segment or an earlier life).
+- `TornRecord`: a checksum mismatch, or non-zero bytes in padding.
+- `OlderEpoch`: a valid record from an earlier epoch. A chunk written
+  ahead of a hole by a previous life would otherwise reappear once this
+  life's writes fill the hole.
+- `SegmentGap`: the next segment file is missing.
+
+Open then zeroes the rest of the block holding the tail (a torn chunk's
+leftovers there would read as a torn record in front of this life's data),
+sets the epoch to `max(manifest, highest scanned) + 1`, and persists it
+before the first write.
+
+## Retention
+
+Each stream pins the log from its `keepFrom`, persisted in the manifest so
+a closed stream stays pinned across restarts and a new stream starts at
+the current `Durable()` rather than 0. `Trim` raises the stream's
+`keepFrom`; the log reclaims every segment wholly below the minimum over
+all streams (clamped to `Durable()`), on the maintenance thread, after
+persisting the manifest that justifies it. Reclaimed files are parked as
+`recycle-<n>.wal` up to `MaxRecycledSegments` and reused, which keeps their
+extents written and each sync cheap. `DropStream` forgets a closed stream
+for good; ids are never reused, so a new owner never replays a dropped
+stream's records.
+
+## Reading
+
+`Stream::NewReader(from)` yields this stream's logical records with
+`begin >= from`, fragments reassembled, bounded by the `Durable()` observed
+at creation. It is read-only and safe concurrently with appends. `from`
+below `Start()` is `NotFound`. A reader that meets a stop rule below its
+bound reports `Corruption`, or `NotFound` if the segment was reclaimed
+under it.
+
+## Not here
+
+Per-stream replay indexes (each reader scans from `from`), encryption, a
+log-wide sync, logging. QLS seams: no stream cap, control records are
+payload the caller frames, LSNs are physical addresses, readers are
+bounded by `Durable()`, an archiver is a stream that never appends and
+trims to its archived end.

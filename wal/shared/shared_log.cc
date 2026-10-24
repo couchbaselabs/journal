@@ -180,11 +180,14 @@ struct SharedLog::Impl {
             t.join();
         }
         // The flushers drained the ring, so once what it published has
-        // fired the rest was never appended.
+        // fired the rest was never appended. A callback may register
+        // another, so the pass repeats until nothing is pending.
         notifyDurable();
-        fire(InvalidLSN,
-             Status(Status::Cancelled,
-                    "SharedLog: closed before the LSN was appended"));
+        while (nPending.load(std::memory_order_relaxed) != 0) {
+            fire(InvalidLSN,
+                 Status(Status::Cancelled,
+                        "SharedLog: closed before the LSN was appended"));
+        }
         (void)dir->SaveManifest(snapshot());
         dir.reset();
         ring.reset();

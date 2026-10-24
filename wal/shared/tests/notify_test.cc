@@ -205,6 +205,26 @@ TEST_F(NotifyTest, DestructorFiresCancelledForAnLsnNeverAppended) {
     EXPECT_EQ(Status::Cancelled, got->ErrorCode());
 }
 
+TEST_F(NotifyTest, DestructorFiresCancelledForACallbackRegisteredByAnother) {
+    auto log = open();
+    auto s = stream(*log, "s");
+    const LSN never = log->Durable() + config.SegmentSize;
+    std::optional<Status> outer, inner;
+    // The log is under destruction when outer runs; a raw pointer is the
+    // only way left to reach it.
+    SharedLog* raw = log.get();
+    log->NotifyDurable(never, [&](Status st) {
+        outer = st;
+        raw->NotifyDurable(never, [&](Status later) { inner = later; });
+    });
+    s.reset();
+    log.reset();
+    ASSERT_TRUE(outer.has_value());
+    EXPECT_EQ(Status::Cancelled, outer->ErrorCode());
+    ASSERT_TRUE(inner.has_value());
+    EXPECT_EQ(Status::Cancelled, inner->ErrorCode());
+}
+
 TEST_F(NotifyTest, CallbackMayOwnTheLastReferenceToTheLog) {
     dropLastReferenceOnAFlusher(false);
 }

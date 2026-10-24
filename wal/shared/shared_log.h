@@ -130,6 +130,7 @@ struct StreamEntry;
 }
 
 class SharedLog;
+class StreamReader;
 
 // One instance's view of the shared log. Created by SharedLog::OpenStream.
 // Thread-safe: any number of threads may Append to one stream.
@@ -160,6 +161,21 @@ public:
     // this returns the latched error instead of pretending the data is safe.
     Status WaitDurable(LSN lsn) const;
 
+    // This stream no longer needs records below keepFrom. Segments wholly
+    // below every stream's keepFrom are reclaimed on the background thread,
+    // so Start() may lag. Lowering keepFrom is ignored.
+    void Trim(LSN keepFrom);
+
+    // Bytes of log this stream pins: Durable() - max(keepFrom, Start()).
+    uint64_t RetainedBytes() const;
+
+    // A reader over this stream's records with begin >= from, in LSN order,
+    // bounded by the Durable() observed here. `from` is an End returned by
+    // Append or a reader, or Start(). NotFound when from < Start(): those
+    // records were reclaimed. Invalid when from is not a record boundary
+    // or is past Durable().
+    Status NewReader(LSN from, std::unique_ptr<StreamReader>& out) const;
+
 private:
     friend class SharedLog;
     Stream(std::shared_ptr<SharedLog> log, shared_log::StreamEntry& entry);
@@ -168,6 +184,36 @@ private:
     // never outlive the log it points into.
     std::shared_ptr<SharedLog> log;
     shared_log::StreamEntry& entry;
+};
+
+// Pull cursor over one stream's logical records, fragments reassembled.
+// Read-only: it never changes log state, and it is safe while other threads
+// append. Holds the log alive.
+class StreamReader {
+public:
+    ~StreamReader();
+    StreamReader(const StreamReader&) = delete;
+    StreamReader& operator=(const StreamReader&) = delete;
+
+    bool Valid() const;
+    void Next();
+    // LSN of the record's first byte (its first fragment).
+    LSN Begin() const;
+    // LSN just past the record: the next restart point.
+    LSN End() const;
+    // Valid until Next().
+    Slice Payload() const;
+
+    // Once !Valid(): OK when the bound was reached. Otherwise an IO error,
+    // NotFound when the records were reclaimed while reading, or Corruption
+    // when bytes below Durable() are not what the writer left.
+    Status GetStatus() const;
+
+private:
+    friend class Stream;
+    struct Impl;
+    explicit StreamReader(std::unique_ptr<Impl> impl);
+    std::unique_ptr<Impl> impl;
 };
 
 class SharedLog : public std::enable_shared_from_this<SharedLog> {
@@ -203,6 +249,7 @@ public:
 
 private:
     friend class Stream;
+    friend class StreamReader;
     struct Impl;
     explicit SharedLog(std::unique_ptr<Impl> impl);
     std::unique_ptr<Impl> impl;

@@ -126,7 +126,146 @@ struct SharedLog::Impl {
         }
         return m;
     }
+
+    // Reclaims whatever every stream has released. Caller holds
+    // streamMutex. The floor is clamped to Durable(): segments at or past
+    // it may still be written into.
+    void reclaimLocked() {
+        LSN floor = ring->Durable();
+        for (const auto& [id, e] : streams) {
+            floor = std::min(floor,
+                             e->keepFrom.load(std::memory_order_acquire));
+        }
+        if (geometry.SegmentOf(floor) > geometry.SegmentOf(dir->Start())) {
+            dir->Reclaim(floor, snapshot());
+        }
+    }
 };
+
+struct StreamReader::Impl {
+    std::shared_ptr<SharedLog> log;
+    std::unique_ptr<Scanner> scan;
+    uint32_t streamId;
+    LSN from;
+    LSN bound;
+
+    struct Partial {
+        LSN begin{0};
+        std::string bytes;
+    };
+    std::map<uint32_t, Partial> partial; // by TxnSeq
+    std::string assembled;
+
+    bool valid{false};
+    LSN begin{0};
+    LSN end{0};
+    Slice payload;
+    Status status;
+
+    // Moves to the next complete record of this stream, or ends the read
+    // and classifies why.
+    void advance() {
+        for (; scan->Valid(); scan->Next()) {
+            const RecordHeader& h = scan->Header();
+            if (h.StreamId != streamId) {
+                continue;
+            }
+            const bool first = h.Flags & FirstFragment;
+            const bool last = h.Flags & LastFragment;
+            if (first && last) {
+                begin = scan->Begin();
+                end = scan->End();
+                payload = scan->Payload();
+                valid = true;
+                return;
+            }
+            auto it = partial.find(h.TxnSeq);
+            if (first) {
+                it = partial.insert_or_assign(h.TxnSeq, Partial{}).first;
+                it->second.begin = scan->Begin();
+            } else if (it == partial.end()) {
+                continue; // its first fragment lies before `from`
+            }
+            Partial& p = it->second;
+            p.bytes.append(scan->Payload().Data(), scan->Payload().Len());
+            if (last) {
+                assembled = std::move(p.bytes);
+                begin = p.begin;
+                end = scan->End();
+                payload = Slice(assembled);
+                partial.erase(it);
+                valid = true;
+                return;
+            }
+        }
+        valid = false;
+        if (!scan->GetStatus()) {
+            status = scan->GetStatus();
+        } else if (!scan->ReachedBound()) {
+            if (from < log->impl->dir->Start()) {
+                status = Status(Status::NotFound,
+                                "SharedLog: records below " +
+                                        std::to_string(from) +
+                                        " were reclaimed during the read");
+            } else {
+                status = Status(Status::Corruption,
+                                "SharedLog: log ends at " +
+                                        std::to_string(scan->Tail()) + " (" +
+                                        StopName(scan->Stop()) +
+                                        ") below durable " +
+                                        std::to_string(bound));
+            }
+        }
+    }
+
+    static const char* StopName(RecoveryStop stop) {
+        switch (stop) {
+        case RecoveryStop::EmptyLog:
+            return "empty";
+        case RecoveryStop::Unwritten:
+            return "unwritten";
+        case RecoveryStop::StaleBytes:
+            return "stale bytes";
+        case RecoveryStop::TornRecord:
+            return "torn record";
+        case RecoveryStop::OlderEpoch:
+            return "older epoch";
+        case RecoveryStop::SegmentGap:
+            return "segment missing";
+        }
+        return "unknown";
+    }
+};
+
+StreamReader::StreamReader(std::unique_ptr<Impl> impl) : impl(std::move(impl)) {
+}
+
+StreamReader::~StreamReader() = default;
+
+bool StreamReader::Valid() const {
+    return impl->valid;
+}
+
+void StreamReader::Next() {
+    impl->scan->Next();
+    impl->advance();
+}
+
+LSN StreamReader::Begin() const {
+    return impl->begin;
+}
+
+LSN StreamReader::End() const {
+    return impl->end;
+}
+
+Slice StreamReader::Payload() const {
+    return impl->payload;
+}
+
+Status StreamReader::GetStatus() const {
+    return impl->status;
+}
 
 namespace {
 
@@ -207,6 +346,60 @@ LSN Stream::Tail() const {
 
 Status Stream::WaitDurable(LSN lsn) const {
     return log->impl->waitDurable(lsn);
+}
+
+void Stream::Trim(LSN keepFrom) {
+    LSN prev = entry.keepFrom.load(std::memory_order_relaxed);
+    while (prev < keepFrom &&
+           !entry.keepFrom.compare_exchange_weak(
+                   prev, keepFrom, std::memory_order_acq_rel)) {
+    }
+    SharedLog::Impl& d = *log->impl;
+    std::lock_guard<std::mutex> lk(d.streamMutex);
+    d.reclaimLocked();
+}
+
+uint64_t Stream::RetainedBytes() const {
+    const LSN durable = log->Durable();
+    const LSN from = std::max(entry.keepFrom.load(std::memory_order_acquire),
+                              log->Start());
+    return durable > from ? durable - from : 0;
+}
+
+Status Stream::NewReader(LSN from, std::unique_ptr<StreamReader>& out) const {
+    SharedLog::Impl& d = *log->impl;
+    if (from < d.dir->Start()) {
+        return Status(Status::NotFound,
+                      "SharedLog: records below " + std::to_string(from) +
+                              " were reclaimed");
+    }
+    const LSN bound = d.ring->Durable();
+    if (from > bound) {
+        return Status(Status::Invalid,
+                      "SharedLog: read from " + std::to_string(from) +
+                              " is past durable " + std::to_string(bound));
+    }
+    auto impl = std::make_unique<StreamReader::Impl>();
+    impl->log = log;
+    impl->scan = d.dir->Scan(from, bound);
+    impl->streamId = entry.id;
+    impl->from = from;
+    impl->bound = bound;
+    impl->advance();
+    if (!impl->valid && impl->status && !impl->scan->ReachedBound() &&
+        impl->scan->Tail() == from) {
+        return Status(Status::Invalid,
+                      "SharedLog: " + std::to_string(from) +
+                              " is not a record boundary");
+    }
+    if (!impl->valid && impl->status.ErrorCode() == Status::Corruption &&
+        impl->scan->Tail() == from) {
+        return Status(Status::Invalid,
+                      "SharedLog: " + std::to_string(from) +
+                              " is not a record boundary");
+    }
+    out.reset(new StreamReader(std::move(impl)));
+    return Status::OK();
 }
 
 SharedLog::SharedLog(std::unique_ptr<Impl> impl) : impl(std::move(impl)) {
@@ -324,6 +517,7 @@ Status SharedLog::DropStream(std::string_view name) {
         d.streams[removed->id] = std::move(removed);
         return s;
     }
+    d.reclaimLocked();
     return Status::OK();
 }
 

@@ -1,0 +1,40 @@
+cmake_minimum_required(VERSION 3.20)
+project(shared_log CXX)
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+if(NOT CMAKE_BUILD_TYPE)
+    set(CMAKE_BUILD_TYPE RelWithDebInfo)
+endif()
+add_compile_options(-Wall -Werror)
+
+find_package(Threads REQUIRED)
+
+include(FetchContent)
+FetchContent_Declare(
+    googletest
+    URL https://github.com/google/googletest/releases/download/v1.15.2/googletest-1.15.2.tar.gz
+    URL_HASH SHA256=7b42b4d6ed48810c5362c265a17faebe90dc2373c885e5216439d37927f02926
+    DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
+set(BUILD_GMOCK OFF CACHE BOOL "" FORCE)
+set(INSTALL_GTEST OFF CACHE BOOL "" FORCE)
+FetchContent_MakeAvailable(googletest)
+include(GoogleTest)
+enable_testing()
+
+# The repository root is the include root, as in magma: sources include
+# "include/libmagma/status.h" and "wal/shared/format.h" verbatim.
+add_library(shared_log STATIC
+    util/common.cc
+    util/status.cc)
+target_include_directories(shared_log PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+target_link_libraries(shared_log PUBLIC Threads::Threads)
+
+function(shared_log_test name source)
+    add_executable(${name} ${source})
+    target_link_libraries(${name} PRIVATE shared_log GTest::gtest_main)
+    gtest_discover_tests(${name} DISCOVERY_TIMEOUT 60)
+endfunction()
+
+shared_log_test(status_test tests/status_test.cc)

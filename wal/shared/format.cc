@@ -3,6 +3,7 @@
 #include "wal/shared/crc32c.h"
 
 #include <algorithm>
+#include <charconv>
 #include <cstring>
 #include <sstream>
 
@@ -188,8 +189,13 @@ Status DecodeManifest(Slice bytes, Manifest& out) {
         (crcLine != 0 && text[crcLine - 1] != '\n')) {
         return bad;
     }
-    const uint32_t expected = static_cast<uint32_t>(
-            std::stoul(std::string(text.substr(crcLine + 4)), nullptr, 16));
+    const std::string_view hex = text.substr(crcLine + 4);
+    uint32_t expected = 0;
+    const auto [ptr, ec] =
+            std::from_chars(hex.data(), hex.data() + hex.size(), expected, 16);
+    if (ec != std::errc() || (ptr != hex.data() + hex.size() && *ptr != '\n')) {
+        return bad;
+    }
     if (Crc32c(0, text.data(), crcLine) != expected) {
         return Status(Status::Corruption, "manifest: bad crc");
     }

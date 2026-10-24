@@ -244,4 +244,6 @@ TEST(ManifestTest, CorruptionIsRejected) {
     EXPECT_EQ(Status::Corruption, DecodeManifest(Slice(), back).ErrorCode());
     EXPECT_EQ(Status::Corruption,
               DecodeManifest("garbage\ncrc 0\n", back).ErrorCode());
+    EXPECT_EQ(Status::Corruption,
+              DecodeManifest("garbage\ncrc zz\n", back).ErrorCode());
 }

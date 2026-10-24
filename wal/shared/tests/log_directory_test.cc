@@ -34,16 +34,18 @@ protected:
 TEST_F(LogDirectoryTest, OpenCreatesTheDirectoryAndBumpsTheEpoch) {
     LogDirectory::Recovery rec;
     auto d = open(rec);
-    EXPECT_TRUE(exists(manifestPath()));
-    EXPECT_EQ(1u, rec.manifest.epoch);
+    EXPECT_EQ(1u, rec.epoch);
     EXPECT_EQ(0u, rec.tail);
     EXPECT_EQ(RecoveryStop::EmptyLog, rec.stop);
     EXPECT_EQ(SegmentHeaderSize, d->Start());
+    ASSERT_TRUE(d->Write(SegmentHeaderSize, block('a')));
+    EXPECT_EQ(1u, headerOf(0).Epoch);
     d.reset();
 
     LogDirectory::Recovery again;
     d = open(again);
-    EXPECT_EQ(2u, again.manifest.epoch);
+    EXPECT_EQ(2u, again.epoch);
+    EXPECT_EQ(2u, headerOf(0).Epoch) << "stamped before any write";
 }
 
 TEST_F(LogDirectoryTest, WriteCreatesTheSegmentWithAValidHeader) {
@@ -51,6 +53,7 @@ TEST_F(LogDirectoryTest, WriteCreatesTheSegmentWithAValidHeader) {
     ASSERT_TRUE(d->Write(SegmentHeaderSize, block('a')));
     ASSERT_TRUE(exists(segmentPath(0)));
     EXPECT_TRUE(CheckSegmentHeader(headerOf(0), 0, geometry()));
+    EXPECT_EQ(1u, headerOf(0).Epoch);
     EXPECT_EQ(block('a'),
               readFile(segmentPath(0), SegmentHeaderSize, BlockSize));
 
@@ -118,34 +121,48 @@ TEST_F(LogDirectoryTest, WriteFailureIsReturned) {
     EXPECT_TRUE(d->Write(SegmentHeaderSize + BlockSize, block('b')));
 }
 
-TEST_F(LogDirectoryTest, ManifestReplaceIsAtomic) {
-    auto d = open();
-    Manifest m;
-    m.nextStreamId = 3;
-    m.streams = {{0, "a", 4096}, {2, "b", 8192}};
-    ASSERT_TRUE(d->SaveManifest(m));
+TEST_F(LogDirectoryTest, EpochExceedsAChunkWrittenAheadOfAHole) {
+    // Life 1 lands a chunk one slot past an unwritten one, then dies.
+    const LSN base = SegmentHeaderSize;
+    const LSN ahead = base + config.ChunkSize;
+    {
+        auto d = open();
+        std::string chunk = encodeRecord(ahead, 1, 0, "ahead", 1);
+        chunk.resize(BlockSize, '\0');
+        ASSERT_TRUE(d->Write(ahead, chunk));
+    }
 
-    setWrite(ErrInjectionOps::FailWrite);
-    Manifest newer = m;
-    newer.streams[0].keepFrom = 1 << 20;
-    EXPECT_FALSE(d->SaveManifest(newer));
-    setWrite(ErrInjectionOps::TestWrite);
+    // No record carries epoch 1 below the hole; only the header does.
+    LogDirectory::Recovery rec;
+    auto d = open(rec);
+    EXPECT_EQ(RecoveryStop::Unwritten, rec.stop);
+    EXPECT_EQ(2u, rec.epoch);
 
-    // The crash left the old manifest in place and only a tmp behind.
-    std::string bytes = readFile(manifestPath(), 0, 4096);
-    Manifest onDisk;
-    ASSERT_TRUE(DecodeManifest(bytes, onDisk));
-    EXPECT_EQ(4096u, onDisk.streams[0].keepFrom);
-    EXPECT_EQ(1u, onDisk.epoch) << "the directory's epoch, not the caller's";
+    // Life 2 fills the hole with an exactly full chunk. Epoch 1 behind it
+    // is a ghost now, and the scan must not run on into it.
+    std::string full = encodeRecord(
+            base, 1, 0, std::string(config.ChunkSize - 32, 'x'), rec.epoch);
+    ASSERT_EQ(config.ChunkSize, full.size());
+    ASSERT_TRUE(d->Write(base, full));
     d.reset();
 
-    LogDirectory::Recovery rec;
     d = open(rec);
-    ASSERT_EQ(2u, rec.manifest.streams.size());
-    EXPECT_EQ("b", rec.manifest.streams[1].name);
-    EXPECT_EQ(3u, rec.manifest.nextStreamId);
-    EXPECT_EQ(2u, rec.manifest.epoch);
-    EXPECT_FALSE(exists(dir + "/MANIFEST.tmp"));
+    EXPECT_EQ(RecoveryStop::OlderEpoch, rec.stop);
+    EXPECT_EQ(ahead, rec.tail);
+    EXPECT_EQ(3u, rec.epoch);
+}
+
+TEST_F(LogDirectoryTest, OlderSegmentFormatIsRejected) {
+    auto d = open();
+    ASSERT_TRUE(d->Write(SegmentHeaderSize, block('a')));
+    d.reset();
+
+    ASSERT_EQ(SegmentFormatVersion, 2u);
+    writeFile(segmentPath(0), 0, std::string("\x01\x00", 2));
+    std::unique_ptr<LogDirectory> reopened;
+    LogDirectory::Recovery rec;
+    EXPECT_EQ(Status::Invalid,
+              LogDirectory::Open(config, reopened, rec).ErrorCode());
 }
 
 TEST_F(LogDirectoryTest, SegmentGeometryIsFixedForTheDirectory) {
@@ -172,9 +189,6 @@ TEST_F(LogDirectoryTest, SegmentGeometryIsFixedForTheDirectory) {
 TEST_F(LogDirectoryTest, LeftoversFromACrashedCreationAreRemoved) {
     std::filesystem::create_directories(dir);
     writeFile(dir + "/prepare-7.wal", 0, "junk");
-    writeFile(dir + "/MANIFEST.tmp", 0, "junk");
     auto d = open();
     EXPECT_FALSE(exists(dir + "/prepare-7.wal"));
-    EXPECT_FALSE(exists(dir + "/MANIFEST.tmp"));
-    EXPECT_TRUE(exists(manifestPath()));
 }

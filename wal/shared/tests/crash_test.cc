@@ -36,10 +36,6 @@ struct Shared {
     std::atomic<int> childError;
 };
 
-std::string streamName(int i) {
-    return "stream-" + std::to_string(i);
-}
-
 // Payload: "<stream>:<seq>:" then a fill derived from both, so a record
 // of one stream can never pass as another's, and torn bytes never verify.
 std::string payloadFor(int stream, uint64_t seq, size_t size) {
@@ -94,7 +90,7 @@ std::string describeGap(const SharedLogConfig& config,
     }
     out += "  recovered tail=" + std::to_string(rec.tail) +
            " stop=" + std::to_string(int(rec.stop)) +
-           " epoch=" + std::to_string(rec.manifest.epoch) +
+           " epoch=" + std::to_string(rec.epoch) +
            " start=" + std::to_string(d->Start()) + "\n";
     const LSN from = seen[k - 1].begin;
     auto scan = d->Scan(from, InvalidLSN);
@@ -158,7 +154,7 @@ void childMain(const SharedLogConfig& config, Shared& shared, unsigned seed) {
         writers.emplace_back([&, i] {
             std::mt19937 rng(seed * 31 + i);
             std::unique_ptr<Stream> s;
-            if (!log->OpenStream(streamName(i), s)) {
+            if (!log->OpenStream(i, s)) {
                 shared.childError = 2;
                 return;
             }
@@ -257,7 +253,7 @@ TEST_F(CrashTest, EveryAcknowledgedRecordSurvivesARandomCrash) {
         ASSERT_TRUE(s) << s.String() << " iteration " << iter;
         for (int i = 0; i < Streams; i++) {
             std::unique_ptr<Stream> st;
-            ASSERT_TRUE(log->OpenStream(streamName(i), st));
+            ASSERT_TRUE(log->OpenStream(i, st));
             std::unique_ptr<LogReader> r;
             ASSERT_TRUE(st->NewReader(log->Start(), r));
             std::vector<Seen> seen;

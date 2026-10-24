@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <map>
 #include <mutex>
+#include <optional>
 #include <thread>
 #include <vector>
 
@@ -14,15 +15,12 @@ namespace magma {
 namespace shared_log {
 
 struct StreamEntry {
-    StreamEntry(uint32_t id, std::string name, LSN keepFrom)
-        : id(id), name(std::move(name)), keepFrom(keepFrom) {
+    explicit StreamEntry(uint32_t id) : id(id) {
     }
     const uint32_t id;
-    const std::string name;
-    std::atomic<LSN> keepFrom;
+    std::atomic<LSN> keepFrom{0};
     std::atomic<LSN> tail{0};
     std::atomic<uint32_t> txnSeq{0};
-    bool open{false}; // guarded by SharedLog::Impl::streamMutex
 };
 
 } // namespace shared_log
@@ -38,10 +36,7 @@ struct SharedLog::Impl {
     RecoveryStop recoveryStop{RecoveryStop::EmptyLog};
 
     std::mutex streamMutex;
-    std::map<uint32_t, std::unique_ptr<StreamEntry>> streams;
-    std::map<std::string, StreamEntry*, std::less<>> byName;
-    uint32_t nextStreamId{0};
-    uint64_t manifestVersion{0}; // guarded by streamMutex
+    std::map<uint32_t, StreamEntry*> openStreams;
 
     std::vector<std::thread> flushers;
     std::atomic<bool> stopping{false};
@@ -176,8 +171,8 @@ struct SharedLog::Impl {
         return false;
     }
 
-    // The destructor body: stops the flushers, fires what is left, saves
-    // the manifest and closes the directory.
+    // The destructor body: stops the flushers, fires what is left and
+    // closes the directory.
     void shutdown() {
         stopping.store(true, std::memory_order_release);
         for (auto& t : flushers) {
@@ -192,42 +187,29 @@ struct SharedLog::Impl {
                  Status(Status::Cancelled,
                         "SharedLog: closed before the LSN was appended"));
         }
-        (void)dir->SaveManifest(snapshot());
         dir.reset();
         ring.reset();
     }
 
-    // Positions a reader at `from` over the records of `streams` (id to
-    // name), bounded by the current Durable().
+    // Positions a reader at `from` over the records of `only` (every
+    // stream when empty), bounded by the current Durable().
     Status newReader(std::shared_ptr<const SharedLog> self,
-                     std::map<uint32_t, std::string> streams,
+                     std::optional<uint32_t> only,
                      LSN from,
                      std::unique_ptr<LogReader>& out) const;
 
-    // Caller holds streamMutex, or is the destructor with no streams left.
-    Manifest snapshot() {
-        Manifest m;
-        m.version = ++manifestVersion;
-        m.nextStreamId = nextStreamId;
-        for (const auto& [id, e] : streams) {
-            m.streams.push_back(
-                    {id, e->name, e->keepFrom.load(std::memory_order_acquire)});
-        }
-        return m;
-    }
-
-    // Reclaims whatever every stream has released. Caller holds
+    // Reclaims whatever every open stream has released. Caller holds
     // streamMutex. The floor stays inside the segment holding the last
     // durable byte: segments past it may still be written into, and
     // recovery finds the tail only in a segment that exists.
     void reclaimLocked() {
         LSN floor = ring->Durable() - 1;
-        for (const auto& [id, e] : streams) {
+        for (const auto& [id, e] : openStreams) {
             floor = std::min(floor,
                              e->keepFrom.load(std::memory_order_acquire));
         }
         if (geometry.SegmentOf(floor) > geometry.SegmentOf(dir->Start())) {
-            dir->Reclaim(floor, snapshot());
+            dir->Reclaim(floor);
         }
     }
 };
@@ -236,9 +218,9 @@ struct LogReader::Impl {
     std::shared_ptr<const SharedLog> log; // keeps `dir` alive
     const LogDirectory* dir;
     std::unique_ptr<Scanner> scan;
-    // The streams this reader yields, by id. Pad records, dropped streams
-    // and streams registered after the snapshot all miss the lookup.
-    std::map<uint32_t, std::string> streams;
+    // The one stream this reader yields; every stream when empty. Pad
+    // records are never yielded.
+    std::optional<uint32_t> only;
     LSN from;
     LSN bound;
 
@@ -255,19 +237,18 @@ struct LogReader::Impl {
     LSN begin{0};
     LSN end{0};
     Slice payload;
-    std::string_view name;
+    uint32_t streamId{0};
     Status status;
 
-    // Moves to the next complete record of one of `streams`, or ends the
+    // Moves to the next complete record of the wanted streams, or ends the
     // read and classifies why.
     void advance() {
         for (; scan->Valid(); scan->Next()) {
             const RecordHeader& h = scan->Header();
-            auto stream = streams.find(h.StreamId);
-            if (stream == streams.end()) {
+            if (h.StreamId == PadStreamId || (only && h.StreamId != *only)) {
                 continue;
             }
-            name = stream->second;
+            streamId = h.StreamId;
             const bool first = h.Flags & FirstFragment;
             const bool last = h.Flags & LastFragment;
             if (first && last) {
@@ -371,8 +352,8 @@ Slice LogReader::Payload() const {
     return impl->payload;
 }
 
-std::string_view LogReader::StreamName() const {
-    return impl->name;
+uint32_t LogReader::StreamId() const {
+    return impl->streamId;
 }
 
 Status LogReader::GetStatus() const {
@@ -380,7 +361,7 @@ Status LogReader::GetStatus() const {
 }
 
 Status SharedLog::Impl::newReader(std::shared_ptr<const SharedLog> self,
-                                  std::map<uint32_t, std::string> streams,
+                                  std::optional<uint32_t> only,
                                   LSN from,
                                   std::unique_ptr<LogReader>& out) const {
     if (from < dir->Start()) {
@@ -398,7 +379,7 @@ Status SharedLog::Impl::newReader(std::shared_ptr<const SharedLog> self,
     impl->log = std::move(self);
     impl->dir = dir.get();
     impl->scan = dir->Scan(from, bound);
-    impl->streams = std::move(streams);
+    impl->only = only;
     impl->from = from;
     impl->bound = bound;
     impl->advance();
@@ -439,24 +420,25 @@ Status validate(const SharedLogConfig& c) {
 
 } // namespace
 
-Stream::Stream(std::shared_ptr<SharedLog> log, StreamEntry& entry)
-    : log(std::move(log)), entry(entry) {
+Stream::Stream(std::shared_ptr<SharedLog> log,
+               std::unique_ptr<StreamEntry> entry)
+    : log(std::move(log)), entry(std::move(entry)) {
 }
 
 Stream::~Stream() {
     std::lock_guard<std::mutex> lk(log->impl->streamMutex);
-    entry.open = false;
+    log->impl->openStreams.erase(entry->id);
 }
 
 Status Stream::Append(Slice payload, LSN& end) {
     SharedLog::Impl& d = *log->impl;
-    const uint32_t seq = entry.txnSeq.fetch_add(1, std::memory_order_relaxed);
+    const uint32_t seq = entry->txnSeq.fetch_add(1, std::memory_order_relaxed);
     const size_t maxPayload = d.geometry.MaxFragmentPayload();
     RecordSpan span{};
     Status s;
     if (payload.Len() <= maxPayload) {
         s = d.ring->Append(
-                entry.id, seq, FirstFragment | LastFragment, payload, span);
+                entry->id, seq, FirstFragment | LastFragment, payload, span);
     } else {
         for (size_t off = 0; off < payload.Len(); off += maxPayload) {
             const size_t n = std::min(maxPayload, payload.Len() - off);
@@ -468,7 +450,7 @@ Status Stream::Append(Slice payload, LSN& end) {
                 flags |= LastFragment;
             }
             s = d.ring->Append(
-                    entry.id, seq, flags, payload.SubSlice(off, n), span);
+                    entry->id, seq, flags, payload.SubSlice(off, n), span);
             if (!s) {
                 break;
             }
@@ -478,15 +460,15 @@ Status Stream::Append(Slice payload, LSN& end) {
         return s;
     }
     end = span.end;
-    LSN prev = entry.tail.load(std::memory_order_relaxed);
-    while (prev < end && !entry.tail.compare_exchange_weak(
+    LSN prev = entry->tail.load(std::memory_order_relaxed);
+    while (prev < end && !entry->tail.compare_exchange_weak(
                                  prev, end, std::memory_order_release)) {
     }
     return Status::OK();
 }
 
 LSN Stream::Tail() const {
-    return entry.tail.load(std::memory_order_acquire);
+    return entry->tail.load(std::memory_order_acquire);
 }
 
 Status Stream::WaitDurable(LSN lsn) const {
@@ -494,9 +476,9 @@ Status Stream::WaitDurable(LSN lsn) const {
 }
 
 void Stream::Trim(LSN keepFrom) {
-    LSN prev = entry.keepFrom.load(std::memory_order_relaxed);
+    LSN prev = entry->keepFrom.load(std::memory_order_relaxed);
     while (prev < keepFrom &&
-           !entry.keepFrom.compare_exchange_weak(
+           !entry->keepFrom.compare_exchange_weak(
                    prev, keepFrom, std::memory_order_acq_rel)) {
     }
     SharedLog::Impl& d = *log->impl;
@@ -506,13 +488,13 @@ void Stream::Trim(LSN keepFrom) {
 
 uint64_t Stream::RetainedBytes() const {
     const LSN durable = log->Durable();
-    const LSN from = std::max(entry.keepFrom.load(std::memory_order_acquire),
+    const LSN from = std::max(entry->keepFrom.load(std::memory_order_acquire),
                               log->Start());
     return durable > from ? durable - from : 0;
 }
 
 Status Stream::NewReader(LSN from, std::unique_ptr<LogReader>& out) const {
-    return log->impl->newReader(log, {{entry.id, entry.name}}, from, out);
+    return log->impl->newReader(log, entry->id, from, out);
 }
 
 SharedLog::SharedLog(std::unique_ptr<Impl> impl) : impl(std::move(impl)) {
@@ -559,16 +541,8 @@ Status SharedLog::Open(SharedLogConfig config,
             d.config.NumChunks,
             maxInFlight,
             BatchWindow{d.config.MinFlushInterval, d.config.MinFlushBytes},
-            rec.manifest.epoch,
+            rec.epoch,
             d.geometry.NextChunkBase(rec.tail));
-
-    d.nextStreamId = rec.manifest.nextStreamId;
-    for (const auto& ms : rec.manifest.streams) {
-        auto e = std::make_unique<StreamEntry>(ms.id, ms.name, ms.keepFrom);
-        d.byName[e->name] = e.get();
-        d.streams[ms.id] = std::move(e);
-        d.nextStreamId = std::max(d.nextStreamId, ms.id + 1);
-    }
 
     for (uint32_t i = 0; i < maxInFlight; i++) {
         d.flushers.emplace_back([p = &d] { p->flusherLoop(); });
@@ -577,77 +551,24 @@ Status SharedLog::Open(SharedLogConfig config,
     return Status::OK();
 }
 
-Status SharedLog::OpenStream(std::string_view name,
-                             std::unique_ptr<Stream>& out) {
-    if (name.find('\n') != std::string_view::npos) {
-        return Status(Status::Invalid, "SharedLog: stream name has a newline");
+Status SharedLog::OpenStream(uint32_t id, std::unique_ptr<Stream>& out) {
+    if (id == PadStreamId) {
+        return Status(Status::Invalid, "SharedLog: stream id ~0u is reserved");
     }
     Impl& d = *impl;
+    auto entry = std::make_unique<StreamEntry>(id);
     std::lock_guard<std::mutex> lk(d.streamMutex);
-    StreamEntry* e = nullptr;
-    auto it = d.byName.find(name);
-    if (it != d.byName.end()) {
-        e = it->second;
-        if (e->open) {
-            return Status(Status::Invalid,
-                          "SharedLog: stream '" + std::string(name) +
-                                  "' is already open");
-        }
-    } else {
-        // Registered durably before the first append can carry the id, and
-        // pinning from the current durable point rather than from 0.
-        auto entry = std::make_unique<StreamEntry>(
-                d.nextStreamId++, std::string(name), d.ring->Durable());
-        e = entry.get();
-        d.streams[e->id] = std::move(entry);
-        d.byName[e->name] = e;
-        Status s = d.dir->SaveManifest(d.snapshot());
-        if (!s) {
-            d.byName.erase(e->name);
-            d.streams.erase(e->id);
-            return s;
-        }
-    }
-    e->open = true;
-    out.reset(new Stream(shared_from_this(), *e));
-    return Status::OK();
-}
-
-Status SharedLog::DropStream(std::string_view name) {
-    Impl& d = *impl;
-    std::lock_guard<std::mutex> lk(d.streamMutex);
-    auto it = d.byName.find(name);
-    if (it == d.byName.end()) {
-        return Status::OK();
-    }
-    StreamEntry* e = it->second;
-    if (e->open) {
+    if (!d.openStreams.emplace(id, entry.get()).second) {
         return Status(Status::Invalid,
-                      "SharedLog: stream '" + std::string(name) + "' is open");
+                      "SharedLog: stream " + std::to_string(id) +
+                              " is already open");
     }
-    std::unique_ptr<StreamEntry> removed = std::move(d.streams.at(e->id));
-    d.streams.erase(e->id);
-    d.byName.erase(it);
-    Status s = d.dir->SaveManifest(d.snapshot());
-    if (!s) {
-        d.byName[removed->name] = removed.get();
-        d.streams[removed->id] = std::move(removed);
-        return s;
-    }
-    d.reclaimLocked();
+    out.reset(new Stream(shared_from_this(), std::move(entry)));
     return Status::OK();
 }
 
 Status SharedLog::NewReader(LSN from, std::unique_ptr<LogReader>& out) const {
-    Impl& d = *impl;
-    std::map<uint32_t, std::string> streams;
-    {
-        std::lock_guard<std::mutex> lk(d.streamMutex);
-        for (const auto& [id, e] : d.streams) {
-            streams.emplace(id, e->name);
-        }
-    }
-    return d.newReader(shared_from_this(), std::move(streams), from, out);
+    return impl->newReader(shared_from_this(), std::nullopt, from, out);
 }
 
 LSN SharedLog::Durable() const {

@@ -1,7 +1,8 @@
 # SharedLog
 
 One write-ahead log shared by every magma instance in a process. Each
-instance owns a `Stream`. Appends from all streams land in one ring of
+instance owns a `Stream`, named by an id the caller supplies (magma uses the
+kvstore id). Appends from all streams land in one ring of
 in-memory chunks with a single atomic reservation, one device write makes
 every append in a chunk durable, and durability is published in LSN order.
 
@@ -17,7 +18,7 @@ std::shared_ptr<SharedLog> log;
 Status s = SharedLog::Open(cfg, log);          // recovers, starts threads
 
 std::unique_ptr<Stream> stream;
-s = log->OpenStream("kvstore-17", stream);     // stable id across restarts
+s = log->OpenStream(17, stream);               // the caller's id; not stored
 
 std::unique_ptr<LogReader> reader;             // recovery
 s = stream->NewReader(checkpointLsn, reader);
@@ -28,7 +29,7 @@ s = reader->GetStatus();
 
 s = log->NewReader(oldestCheckpoint, reader);  // every stream, one scan
 for (; reader->Valid(); reader->Next()) {
-    route(reader->StreamName(), reader->Begin(), reader->Payload());
+    route(reader->StreamId(), reader->Begin(), reader->Payload());
     checkpoint(reader->ResumeFrom(), reader->End()); // tailing: see Reading
 }
 
@@ -52,9 +53,9 @@ fragments anything larger than a chunk.
 
 | Module | Owns |
 |---|---|
-| `SharedLog`, `Stream`, `LogReader` (`shared_log.cc`) | The stream table (name, id, keepFrom, tail), fragmentation and reassembly, the leader/follower group-commit loop, the flusher threads, Open ordering |
+| `SharedLog`, `Stream`, `LogReader` (`shared_log.cc`) | The open-stream table (id, keepFrom, tail), fragmentation and reassembly, the leader/follower group-commit loop, the flusher threads, Open ordering |
 | `ChunkRing` | Chunk states, generation pins, closer election, backpressure, the batch window, the claim lock, in-order publication, the failure latch, `Durable()` |
-| `LogDirectory`, `Scanner` | File names, segment headers, prewrite, the recycle pool, DSync against FDataSync, atomic manifest replace, reclaim order, the maintenance thread, the record cursor with its stop rules |
+| `LogDirectory`, `Scanner` | File names, segment headers and epoch stamping, prewrite, the recycle pool, DSync against FDataSync, reclaim order, the maintenance thread, the record cursor with its stop rules |
 | `format.h` | Byte layout and `Geometry`, the one placement rule both writer and reader use |
 
 The call chain from `Append` to the device is `shared_log.cc`, then
@@ -106,16 +107,24 @@ sync, rename into place, sync the directory. A write error latches:
 
 ## On disk
 
-Segments are byte-compatible with shwal v1 (same magic, 32-byte record
-header, 4 KiB segment header, 8-byte record alignment, chunks padded to
-4 KiB and never straddling a segment). The header word shwal reserved now
-carries the restart epoch. `MANIFEST` holds the epoch, the next stream id,
-and `{id, name, keepFrom}` per stream; it is replaced atomically at Open,
-stream creation and drop, before every reclaim, and at shutdown.
+Segment format version 2: a 32-byte record header, a 4 KiB segment header,
+8-byte record alignment, chunks padded to 4 KiB and never straddling a
+segment. A segment of any other version is rejected with `Invalid`. Nothing
+else is persisted: stream ids live only in the record headers, and the
+directory holds segment files and nothing more.
+
+Every record header carries the epoch of the life that wrote it, and every
+segment header carries the highest epoch of any life that wrote into it.
+Open picks `max(segment headers, scanned records) + 1` and stamps it into
+the tail segment's header before returning. A later segment is stamped
+before this life's first write into it (when it is built, or when an
+earlier life's prepared-ahead file is adopted). The headers matter because
+a chunk written ahead of a hole by a previous life leaves no record below
+the hole that carries its epoch, yet this life must still outrank it.
 
 A chunk whose records end exactly on a block boundary, short of its
 capacity, is closed with an empty pad record (stream id `~0`, the `Pad`
-flag shwal reserved). Without it recovery could not tell that end from a
+flag). Without it recovery could not tell that end from a
 chunk torn at the same block, because a chunk may run past the point in a
 segment where no new chunk can start. Open writes the same pad at a
 block-aligned recovered tail inside a torn chunk, stamped with the new
@@ -140,31 +149,25 @@ name):
 
 Open then zeroes the rest of the block holding the tail (a torn chunk's
 leftovers there would read as a torn record in front of this life's data),
-sets the epoch to `max(manifest, highest scanned) + 1`, and persists it
-before the first write.
+and stamps the new epoch into the tail segment's header before the first
+write.
 
 ## Retention
 
-Each stream pins the log from its `keepFrom`, persisted in the manifest so
-a closed stream stays pinned across restarts and a new stream starts at
-the current `Durable()` rather than 0. `Trim` raises the stream's
-`keepFrom`; the log reclaims every segment wholly below the minimum over
-all streams (clamped to `Durable()`), on the maintenance thread, after
-persisting the manifest that justifies it. Reclaimed files are parked as
+Each open stream pins the log from its `keepFrom`: 0 until its first
+`Trim`, then the highest value passed. A closed stream pins nothing. The log
+reclaims every segment wholly below the minimum over open streams (clamped
+to `Durable() - 1`) on the maintenance thread. Reclaimed files are parked as
 `recycle-<n>.wal` up to `MaxRecycledSegments` and reused, which keeps their
-extents written and each sync cheap. `DropStream` forgets a closed stream
-for good; ids are never reused, so a new owner never replays a dropped
-stream's records.
+extents written and each sync cheap.
 
 ## Reading
 
 `Stream::NewReader(from)` yields this stream's logical records with
 `begin >= from`, fragments reassembled, bounded by the `Durable()` observed
-at creation. `SharedLog::NewReader(from)` yields every registered stream's
-records the same way in one scan, each tagged with `StreamName()`; pads and
-the records of dropped streams are skipped, and a stream whose own start
-point is later than `from` filters on `Begin()` itself. Both are read-only
-and safe concurrently with appends. `from` below `Start()` is `NotFound`.
+at creation. `SharedLog::NewReader(from)` yields every stream's records the
+same way in one scan, each tagged with `StreamId()`; pads are skipped. Both
+are read-only and safe concurrently with appends. `from` below `Start()` is `NotFound`.
 A reader that meets a stop rule below its bound reports `Corruption`, or
 `NotFound` if the segment was reclaimed under it.
 

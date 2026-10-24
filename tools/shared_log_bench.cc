@@ -171,7 +171,7 @@ int main(int argc, char** argv) {
     std::vector<std::unique_ptr<Stream>> streams;
     for (int i = 0; i < a.streams; i++) {
         std::unique_ptr<Stream> st;
-        s = log->OpenStream("bench-" + std::to_string(i), st);
+        s = log->OpenStream(i, st);
         if (!s) {
             fprintf(stderr, "open stream: %s\n", s.String().c_str());
             return 2;

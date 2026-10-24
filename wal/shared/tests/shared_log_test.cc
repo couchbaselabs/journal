@@ -3,6 +3,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <set>
 #include <thread>
 
 using namespace magma;
@@ -18,9 +19,9 @@ protected:
         EXPECT_TRUE(s) << s.String();
         return log;
     }
-    std::unique_ptr<Stream> stream(SharedLog& log, const char* name) {
+    std::unique_ptr<Stream> stream(SharedLog& log, uint32_t id) {
         std::unique_ptr<Stream> s;
-        Status st = log.OpenStream(name, s);
+        Status st = log.OpenStream(id, s);
         EXPECT_TRUE(st) << st.String();
         return s;
     }
@@ -59,7 +60,7 @@ TEST_F(SharedLogTest, OpenValidatesTheConfig) {
 
 TEST_F(SharedLogTest, LoneWriterIsItsOwnLeader) {
     auto log = open();
-    auto s = stream(*log, "kv-1");
+    auto s = stream(*log, 1);
     EXPECT_EQ(0u, s->Tail());
     EXPECT_EQ(SegmentHeaderSize, log->Durable());
     EXPECT_EQ(SegmentHeaderSize, log->Start());
@@ -87,7 +88,7 @@ TEST_F(SharedLogTest, LoneWriterIsItsOwnLeader) {
 
 TEST_F(SharedLogTest, BackgroundFlushersWriteWithoutAWaiter) {
     auto log = open();
-    auto s = stream(*log, "kv-1");
+    auto s = stream(*log, 1);
     LSN end = 0;
     ASSERT_TRUE(s->Append(std::string(100, 'x'), end));
     ASSERT_TRUE(waitFor([&] { return log->Durable() >= end; }));
@@ -104,7 +105,7 @@ TEST_F(SharedLogTest, GroupCommitAcrossThreadsAndStreams) {
     auto log = open();
     std::vector<std::unique_ptr<Stream>> streams;
     for (int i = 0; i < Streams; i++) {
-        streams.push_back(stream(*log, ("kv-" + std::to_string(i)).c_str()));
+        streams.push_back(stream(*log, i));
     }
 
     std::vector<std::thread> threads;
@@ -151,7 +152,7 @@ TEST_F(SharedLogTest, GroupCommitAcrossThreadsAndStreams) {
 
 TEST_F(SharedLogTest, WriteFailureFailsTheLogForGood) {
     auto log = open();
-    auto s = stream(*log, "kv-1");
+    auto s = stream(*log, 1);
     LSN end = 0;
     ASSERT_TRUE(s->Append("ok", end));
     ASSERT_TRUE(s->WaitDurable(end));
@@ -171,27 +172,23 @@ TEST_F(SharedLogTest, WriteFailureFailsTheLogForGood) {
 
 TEST_F(SharedLogTest, AStreamHasOneOwnerAtATime) {
     auto log = open();
-    auto s = stream(*log, "kv-1");
+    auto s = stream(*log, 1);
     std::unique_ptr<Stream> again;
-    EXPECT_EQ(Status::Invalid, log->OpenStream("kv-1", again).ErrorCode());
+    EXPECT_EQ(Status::Invalid, log->OpenStream(1, again).ErrorCode());
     EXPECT_FALSE(again);
-    EXPECT_EQ(Status::Invalid, log->DropStream("kv-1").ErrorCode());
-    EXPECT_EQ(Status::Invalid, log->OpenStream("a\nb", again).ErrorCode());
+    EXPECT_EQ(Status::Invalid, log->OpenStream(~0u, again).ErrorCode())
+            << "the pad id is reserved";
 
     s.reset();
-    ASSERT_TRUE(log->OpenStream("kv-1", again));
-    again.reset();
-    EXPECT_TRUE(log->DropStream("kv-1"));
-    EXPECT_TRUE(log->DropStream("kv-1")) << "dropping twice is harmless";
-    EXPECT_TRUE(log->DropStream("never"));
+    ASSERT_TRUE(log->OpenStream(1, again));
 }
 
 TEST_F(SharedLogTest, DestructorDrainsEverythingAppended) {
     LSN last = 0;
     {
         auto log = open();
-        auto a = stream(*log, "a");
-        auto b = stream(*log, "b");
+        auto a = stream(*log, 0);
+        auto b = stream(*log, 1);
         for (int i = 0; i < 50; i++) {
             LSN end = 0;
             ASSERT_TRUE(a->Append(std::string(3000, 'a'), end));
@@ -214,7 +211,7 @@ TEST_F(SharedLogTest, DestructorDrainsEverythingAppended) {
 
 TEST_F(SharedLogTest, LargePayloadsAreFragmented) {
     auto log = open();
-    auto s = stream(*log, "big");
+    auto s = stream(*log, 0);
     const size_t maxPayload = geometry().MaxFragmentPayload();
     LSN end = 0;
     ASSERT_TRUE(s->Append(std::string(maxPayload * 2 + 10, 'f'), end));
@@ -224,62 +221,25 @@ TEST_F(SharedLogTest, LargePayloadsAreFragmented) {
     EXPECT_GT(end, SegmentHeaderSize + 2 * maxPayload);
 }
 
-TEST_F(SharedLogTest, ManyStreamsAndIdsNeverReused) {
+TEST_F(SharedLogTest, ManyStreamsAreOpenAtOnce) {
     auto log = open();
     std::vector<std::unique_ptr<Stream>> streams;
-    for (int i = 0; i < 300; i++) {
-        streams.push_back(stream(*log, ("s" + std::to_string(i)).c_str()));
+    for (uint32_t i = 0; i < 300; i++) {
+        streams.push_back(stream(*log, i * 1000));
     }
     LSN end = 0;
     for (auto& s : streams) {
         ASSERT_TRUE(s->Append("x", end));
     }
     ASSERT_TRUE(streams.back()->WaitDurable(end));
-    streams.clear();
-    log.reset();
-
-    log = open();
-    Manifest m;
-    ASSERT_TRUE(DecodeManifest(readFile(manifestPath(), 0, 1 << 20), m));
-    EXPECT_EQ(300u, m.streams.size());
-    EXPECT_EQ(300u, m.nextStreamId);
-}
-
-TEST_F(SharedLogTest, QueuedReclaimDoesNotUndoANewerRegistration) {
-    std::shared_ptr<SharedLog> log;
-    ASSERT_TRUE(SharedLog::Open(config, log));
-    std::unique_ptr<Stream> a;
-    ASSERT_TRUE(log->OpenStream("A", a));
-    const std::string rec(1000, 'x');
-    const uint64_t segment = config.SegmentSize;
-    LSN end = 0;
-    auto appendUntil = [&](LSN target) {
-        while (log->Durable() < target) {
-            ASSERT_TRUE(a->Append(Slice(rec), end));
-            ASSERT_TRUE(a->WaitDurable(end));
-        }
-    };
-    appendUntil(segment + 64 * 1024);
-    // Hold the maintenance thread inside the next segment's header write,
-    // so the reclaim Trim queues runs after OpenStream has saved.
-    setWrite([](BasicFile* f, int64_t off, const char* src, size_t len) {
-        if (off == 0 && len == BlockSize) {
-            std::this_thread::sleep_for(1500ms);
-        }
-        return ErrInjectionOps::TestWrite(f, off, src, len);
-    });
-    appendUntil(segment + segment / 4 + 128 * 1024);
-    std::this_thread::sleep_for(200ms);
-    a->Trim(a->Tail());
-    std::unique_ptr<Stream> b;
-    ASSERT_TRUE(log->OpenStream("B", b));
-    ASSERT_TRUE(waitFor([&] { return log->Start() > segment; }));
-
-    Manifest m;
-    ASSERT_TRUE(DecodeManifest(readFile(manifestPath(), 0, 4096), m));
-    EXPECT_EQ(2u, m.nextStreamId);
-    ASSERT_EQ(2u, m.streams.size()) << "B survived the reclaim";
-    EXPECT_EQ("B", m.streams[1].name);
+    std::unique_ptr<LogReader> r;
+    ASSERT_TRUE(log->NewReader(log->Start(), r));
+    std::set<uint32_t> seen;
+    for (; r->Valid(); r->Next()) {
+        seen.insert(r->StreamId());
+    }
+    EXPECT_TRUE(r->GetStatus());
+    EXPECT_EQ(300u, seen.size());
 }
 
 TEST_F(SharedLogTest, ReclaimKeepsTheSegmentHoldingTheLastDurableByte) {
@@ -295,7 +255,7 @@ TEST_F(SharedLogTest, ReclaimKeepsTheSegmentHoldingTheLastDurableByte) {
         std::shared_ptr<SharedLog> log;
         ASSERT_TRUE(SharedLog::Open(config, log));
         std::unique_ptr<Stream> a;
-        ASSERT_TRUE(log->OpenStream("A", a));
+        ASSERT_TRUE(log->OpenStream(0, a));
         LSN end = 0;
         ASSERT_TRUE(a->Append(Slice(step), end));
         ASSERT_TRUE(a->WaitDurable(end));

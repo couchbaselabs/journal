@@ -86,7 +86,7 @@ protected:
 
 TEST_F(ScannerTest, WriteThreeChunksScanAndRecover) {
     auto d = open();
-    const uint32_t epoch = rec.manifest.epoch;
+    const uint32_t epoch = rec.epoch;
     std::vector<Rec> want;
     LSN base = d->Start(), end = 0;
     ASSERT_TRUE(
@@ -108,7 +108,7 @@ TEST_F(ScannerTest, WriteThreeChunksScanAndRecover) {
     d = open();
     EXPECT_EQ(end, rec.tail);
     EXPECT_EQ(RecoveryStop::Unwritten, rec.stop);
-    EXPECT_EQ(epoch + 1, rec.manifest.epoch);
+    EXPECT_EQ(epoch + 1, rec.epoch);
 }
 
 TEST_F(ScannerTest, BoundAndMidLogStart) {
@@ -222,7 +222,7 @@ TEST_F(ScannerTest, StaleBytesFromARecycledSegmentAreTheEnd) {
 
 TEST_F(ScannerTest, GhostChunkFromAnEarlierEpochIsTheEnd) {
     auto d = open();
-    const uint32_t life1 = rec.manifest.epoch;
+    const uint32_t life1 = rec.epoch;
     std::vector<Rec> a, ghost;
     LSN baseA = d->Start(), endA = 0;
     ASSERT_TRUE(d->Write(baseA, chunk(baseA, {"a"}, life1, a, endA)));
@@ -232,7 +232,7 @@ TEST_F(ScannerTest, GhostChunkFromAnEarlierEpochIsTheEnd) {
     d.reset();
 
     d = open();
-    const uint32_t life2 = rec.manifest.epoch;
+    const uint32_t life2 = rec.epoch;
     EXPECT_EQ(life1 + 1, life2);
     EXPECT_EQ(endA, rec.tail);
     // Life 2 fills the hole with a chunk that ends right where C starts.
@@ -250,7 +250,7 @@ TEST_F(ScannerTest, GhostChunkFromAnEarlierEpochIsTheEnd) {
     std::unique_ptr<Scanner> s;
     expectSame({a[0], b[0]}, scanAll(*d, baseA, InvalidLSN, &s));
     EXPECT_EQ(life2, s->MaxEpoch());
-    EXPECT_EQ(life2 + 1, rec.manifest.epoch);
+    EXPECT_EQ(life2 + 1, rec.epoch);
 }
 
 TEST_F(ScannerTest, GarbageAfterTheTailIsZeroedBeforeTheNextLifeWrites) {
@@ -276,8 +276,8 @@ TEST_F(ScannerTest, GarbageAfterTheTailIsZeroedBeforeTheNextLifeWrites) {
 
     std::vector<Rec> b;
     LSN baseB = geometry().NextChunkBase(endA), endB = 0;
-    ASSERT_TRUE(d->Write(
-            baseB, chunk(baseB, {"next life"}, rec.manifest.epoch, b, endB)));
+    ASSERT_TRUE(
+            d->Write(baseB, chunk(baseB, {"next life"}, rec.epoch, b, endB)));
     d.reset();
     d = open();
     EXPECT_EQ(endB, rec.tail);
@@ -365,7 +365,7 @@ TEST_F(ScannerTest, AChunkTornAtABlockBoundaryIsSealedWithAPad) {
 
     d = open();
     EXPECT_EQ(end + RecordHeaderSize, rec.tail) << "pad record at the tail";
-    EXPECT_EQ(2u, rec.manifest.epoch);
+    EXPECT_EQ(2u, rec.epoch);
     // The pad carries the new epoch, so the next life starts past it and
     // the block the torn chunk left beyond it is a ghost.
     expectSame(want, scanAll(*d, base, InvalidLSN, &s));

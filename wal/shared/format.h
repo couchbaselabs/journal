@@ -4,10 +4,7 @@
 // and the reader (LogDirectory's scanner) derive placement and validity from
 // this file and nowhere else.
 //
-// Byte-compatible with shwal v1 segments: same magic, same 32-byte record
-// header, same placement rule. The one change is that the header's former
-// `reserved` word now carries Epoch; shwal v1 wrote 0 there, which reads as
-// epoch 0 and is accepted.
+// Segment format version 2. Older segments are rejected with Invalid.
 #pragma once
 
 #include "include/libmagma/slice.h"
@@ -16,8 +13,6 @@
 
 #include <cstddef>
 #include <cstdint>
-#include <string>
-#include <vector>
 
 namespace magma::shared_log {
 
@@ -25,7 +20,11 @@ inline constexpr uint32_t SegmentHeaderSize = 4096;
 // Chunk write and O_DIRECT alignment, and the unit of inter-chunk padding.
 inline constexpr uint32_t BlockSize = 4096;
 inline constexpr uint32_t RecordAlign = 8;
-inline constexpr uint64_t SegmentMagic = 0x4c41575748530001ull; // "SHWWAL" v1
+// The low 16 bits are the format version; the rest identify the family.
+inline constexpr uint64_t SegmentMagicFamily = 0x4c41575748530000ull;
+inline constexpr uint64_t SegmentFormatVersion = 2;
+inline constexpr uint64_t SegmentMagic =
+        SegmentMagicFamily | SegmentFormatVersion;
 inline constexpr LSN InvalidLSN = ~0ull;
 
 inline constexpr uint64_t AlignUp(uint64_t v, uint64_t a) {
@@ -37,8 +36,7 @@ enum RecordFlags : uint16_t {
     LastFragment = 1u << 1,
     // An empty record closing a chunk whose records end exactly on a block
     // boundary short of its capacity. Recovery could not otherwise tell
-    // that end from a chunk torn at the same block. shwal v1 reserved the
-    // bit and never wrote it; 1 << 3 (stream registration) stays unused.
+    // that end from a chunk torn at the same block.
     Pad = 1u << 2,
 };
 
@@ -57,10 +55,11 @@ struct RecordHeader {
     uint32_t TxnSeq;
     uint16_t Flags;
     uint16_t Type; // always 0
-    // Incremented and persisted (manifest) by every Open before the first
-    // write. Must not decrease along the log: a chunk that a previous life
-    // wrote ahead of a hole would otherwise reappear once this life's writes
-    // fill the hole. See RecoveryStop::OlderEpoch.
+    // One more than every epoch seen on disk at Open, and stamped into the
+    // header of each segment before this life first writes to it (see
+    // SegmentHeader::Epoch). Must not decrease along the log: a chunk that
+    // a previous life wrote ahead of a hole would otherwise reappear once
+    // this life's writes fill the hole. See RecoveryStop::OlderEpoch.
     uint32_t Epoch;
 };
 
@@ -69,7 +68,10 @@ struct SegmentHeader {
     uint64_t SegmentId;
     uint64_t SegmentSize;
     uint32_t ChunkSize;
-    uint32_t Reserved;
+    // Highest epoch of any life that created this segment or wrote into it.
+    // Durable before that life's first write into the segment, so the next
+    // Open sees an epoch no stale chunk beyond a hole can reach.
+    uint32_t Epoch;
     uint64_t CreateTimeUs;
     uint32_t Crc; // crc32c over the preceding fields
 };
@@ -156,35 +158,15 @@ RecordCheck CheckRecord(const std::byte* p,
 
 SegmentHeader MakeSegmentHeader(uint64_t segmentId,
                                 const Geometry& geometry,
+                                uint32_t epoch,
                                 uint64_t nowUs);
-// Corruption on bad magic, crc or id; Invalid when its geometry differs from
-// `expected` (SegmentSize or ChunkSize changed across restarts).
+// Raises the header's epoch and refreshes its crc.
+void SetSegmentEpoch(SegmentHeader& header, uint32_t epoch);
+// Corruption on bad magic, crc or id; Invalid when the format version is not
+// this one or its geometry differs from `expected` (SegmentSize or ChunkSize
+// changed across restarts).
 Status CheckSegmentHeader(const SegmentHeader& header,
                           uint64_t segmentId,
                           const Geometry& expected);
-
-// Durable registry of streams plus the epoch. Replaces shwal's streams.txt,
-// which was written but never read back, so stream ids were reassigned by
-// registration order on every restart.
-struct ManifestStream {
-    uint32_t id;
-    std::string name;
-    LSN keepFrom; // last persisted Trim point; never ahead of the live one
-};
-
-struct Manifest {
-    uint32_t epoch{0};
-    uint32_t nextStreamId{0}; // ids are never reused
-    std::vector<ManifestStream> streams;
-    // Not persisted. Orders snapshots taken by the writer: a reclaim queued
-    // on the maintenance thread must not overwrite a newer registration.
-    uint64_t version{0};
-};
-
-// Text, one stream per line, crc32c trailer: small, rewritten rarely, and
-// readable with cat when debugging a deployment. Names may not contain a
-// newline.
-std::string EncodeManifest(const Manifest& manifest);
-Status DecodeManifest(Slice bytes, Manifest& out);
 
 } // namespace magma::shared_log

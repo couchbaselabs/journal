@@ -1,10 +1,10 @@
 // SharedLog: one write-ahead log shared by many magma instances in a process.
 //
-// Each instance owns a Stream. Appends from every stream land in one ring of
-// in-memory chunks with a single atomic reservation, and one device write
-// makes every append in that chunk durable (group commit). Durability is
-// published strictly in LSN order, so Durable() >= x means every byte below x
-// is on disk.
+// Each instance owns a Stream, named by an id the caller supplies. Appends from
+// every stream land in one ring of in-memory chunks with a single atomic
+// reservation, and one device write makes every append in that chunk durable
+// (group commit). Durability is published strictly in LSN order, so Durable()
+// >= x means every byte below x is on disk.
 //
 // This is the only header callers include. Everything under wal/shared/
 // other than this file is internal.
@@ -19,7 +19,6 @@
 #include <functional>
 #include <memory>
 #include <string>
-#include <string_view>
 
 namespace magma {
 
@@ -40,7 +39,7 @@ enum class WALDurability {
 };
 
 struct SharedLogConfig {
-    // Directory holding segment files and the manifest. Created if missing.
+    // Directory holding the segment files. Created if missing.
     std::string Path;
     // Injection point for file IO. Tests pass TestFileSystem to fail or
     // corrupt writes; magma passes its own (stats / rate-limit wrappers).
@@ -136,9 +135,8 @@ class LogReader;
 // One instance's view of the shared log. Created by SharedLog::OpenStream.
 // Thread-safe: any number of threads may Append to one stream.
 //
-// Destroying a Stream closes it: the name becomes free for the next owner and
-// its records stay pinned at its last Trim point, across restarts too, until
-// it is reopened or dropped.
+// Destroying a Stream closes it: its id may be opened again. A closed stream
+// pins nothing; its records stay in the log until trimmed away.
 class Stream {
 public:
     ~Stream();
@@ -169,7 +167,8 @@ public:
     // so Start() may lag. Lowering keepFrom is ignored.
     void Trim(LSN keepFrom);
 
-    // Bytes of log this stream pins: Durable() - max(keepFrom, Start()).
+    // Bytes of log this stream pins: Durable() - max(keepFrom, Start()). A
+    // stream pins the log from 0 until its first Trim.
     uint64_t RetainedBytes() const;
 
     // A reader over this stream's records with begin >= from, in LSN order,
@@ -181,12 +180,13 @@ public:
 
 private:
     friend class SharedLog;
-    Stream(std::shared_ptr<SharedLog> log, shared_log::StreamEntry& entry);
+    Stream(std::shared_ptr<SharedLog> log,
+           std::unique_ptr<shared_log::StreamEntry> entry);
 
     // Keeps the log alive for as long as any stream exists, so a Stream can
     // never outlive the log it points into.
     std::shared_ptr<SharedLog> log;
-    shared_log::StreamEntry& entry;
+    std::unique_ptr<shared_log::StreamEntry> entry;
 };
 
 // Pull cursor over logical records, fragments reassembled: one stream's
@@ -218,8 +218,8 @@ public:
     LSN ResumeFrom() const;
     // Valid until Next().
     Slice Payload() const;
-    // The stream the record belongs to. Valid until Next().
-    std::string_view StreamName() const;
+    // The stream the record belongs to.
+    uint32_t StreamId() const;
 
     // Once !Valid(): OK when the bound was reached. Otherwise an IO error,
     // NotFound when the records were reclaimed while reading, or Corruption
@@ -235,9 +235,8 @@ private:
 
 class SharedLog : public std::enable_shared_from_this<SharedLog> {
 public:
-    // Recovers the existing log in config.Path (finds the tail, loads the
-    // stream registry, starts a new epoch), then starts the flusher and
-    // segment-maintenance threads.
+    // Recovers the existing log in config.Path (finds the tail, starts a new
+    // epoch), then starts the flusher and segment-maintenance threads.
     static Status Open(SharedLogConfig config, std::shared_ptr<SharedLog>& out);
 
     // Runs when the last Stream and the last caller reference are gone.
@@ -249,23 +248,17 @@ public:
     SharedLog(const SharedLog&) = delete;
     SharedLog& operator=(const SharedLog&) = delete;
 
-    // Opens the stream called `name`, registering it durably if new. Stream
-    // ids are persisted in the manifest, so a name maps to the same records
-    // across restarts. Invalid if the stream is already open: two owners
-    // would trim and replay each other's records.
-    Status OpenStream(std::string_view name, std::unique_ptr<Stream>& out);
+    // Opens stream `id`. Ids are the caller's, nothing about them is
+    // persisted, and records carry them, so the same id replays the same
+    // records across restarts. Invalid if the stream is already open (two
+    // owners would trim and replay each other's records) or `id` is the
+    // reserved pad id (~0u).
+    Status OpenStream(uint32_t id, std::unique_ptr<Stream>& out);
 
-    // Forgets a closed stream for good: it stops pinning the log and its
-    // records become unreachable. Invalid if the stream is open; OK if the
-    // name is unknown (dropping twice is harmless).
-    Status DropStream(std::string_view name);
-
-    // A reader over every registered stream's records with begin >= from,
-    // in LSN order, bounded by the Durable() observed here: one scan
-    // recovers any number of streams. Records of streams dropped, or not
-    // registered when the reader was made, are skipped. A stream whose own
-    // start point is past `from` is the caller's to filter on Begin().
-    // The rules for `from` are those of Stream::NewReader.
+    // A reader over every stream's records with begin >= from, in LSN
+    // order, bounded by the Durable() observed here: one scan recovers any
+    // number of streams, each record tagged with StreamId(). The rules for
+    // `from` are those of Stream::NewReader.
     Status NewReader(LSN from, std::unique_ptr<LogReader>& out) const;
 
     // Everything below this LSN is durable.

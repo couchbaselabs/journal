@@ -3,9 +3,7 @@
 #include "wal/shared/crc32c.h"
 
 #include <algorithm>
-#include <charconv>
 #include <cstring>
-#include <sstream>
 
 namespace magma::shared_log {
 
@@ -125,21 +123,35 @@ RecordCheck CheckRecord(const std::byte* p,
 
 SegmentHeader MakeSegmentHeader(uint64_t segmentId,
                                 const Geometry& geometry,
+                                uint32_t epoch,
                                 uint64_t nowUs) {
     SegmentHeader h{};
     h.Magic = SegmentMagic;
     h.SegmentId = segmentId;
     h.SegmentSize = geometry.segmentSize;
     h.ChunkSize = geometry.chunkSize;
+    h.Epoch = epoch;
     h.CreateTimeUs = nowUs;
     h.Crc = segmentHeaderCrc(h);
     return h;
+}
+
+void SetSegmentEpoch(SegmentHeader& header, uint32_t epoch) {
+    header.Epoch = epoch;
+    header.Crc = segmentHeaderCrc(header);
 }
 
 Status CheckSegmentHeader(const SegmentHeader& header,
                           uint64_t segmentId,
                           const Geometry& expected) {
     if (header.Magic != SegmentMagic) {
+        if ((header.Magic & ~0xffffull) == SegmentMagicFamily) {
+            return Status(Status::Invalid,
+                          "segment header: format version " +
+                                  std::to_string(header.Magic & 0xffff) +
+                                  " is not " +
+                                  std::to_string(SegmentFormatVersion));
+        }
         return Status(Status::Corruption, "segment header: bad magic");
     }
     if (segmentHeaderCrc(header) != header.Crc) {
@@ -159,77 +171,6 @@ Status CheckSegmentHeader(const SegmentHeader& header,
                               std::to_string(expected.segmentSize) + "/" +
                               std::to_string(expected.chunkSize));
     }
-    return Status::OK();
-}
-
-namespace {
-constexpr const char* ManifestVersionLine = "shared_log manifest 1";
-}
-
-std::string EncodeManifest(const Manifest& manifest) {
-    std::ostringstream out;
-    out << ManifestVersionLine << '\n';
-    out << "epoch " << manifest.epoch << '\n';
-    out << "next " << manifest.nextStreamId << '\n';
-    for (const auto& s : manifest.streams) {
-        out << "stream " << s.id << ' ' << s.keepFrom << ' ' << s.name << '\n';
-    }
-    std::string body = out.str();
-    std::ostringstream trailer;
-    trailer << "crc " << std::hex << Crc32c(0, body.data(), body.size())
-            << '\n';
-    return body + trailer.str();
-}
-
-Status DecodeManifest(Slice bytes, Manifest& out) {
-    const Status bad(Status::Corruption, "manifest: malformed");
-    std::string_view text(bytes.Data(), bytes.Len());
-    const size_t crcLine = text.rfind("crc ");
-    if (crcLine == std::string_view::npos ||
-        (crcLine != 0 && text[crcLine - 1] != '\n')) {
-        return bad;
-    }
-    const std::string_view hex = text.substr(crcLine + 4);
-    uint32_t expected = 0;
-    const auto [ptr, ec] =
-            std::from_chars(hex.data(), hex.data() + hex.size(), expected, 16);
-    if (ec != std::errc() || (ptr != hex.data() + hex.size() && *ptr != '\n')) {
-        return bad;
-    }
-    if (Crc32c(0, text.data(), crcLine) != expected) {
-        return Status(Status::Corruption, "manifest: bad crc");
-    }
-
-    Manifest m;
-    std::istringstream in(std::string(text.substr(0, crcLine)));
-    std::string line;
-    if (!std::getline(in, line) || line != ManifestVersionLine) {
-        return bad;
-    }
-    while (std::getline(in, line)) {
-        std::istringstream fields(line);
-        std::string key;
-        fields >> key;
-        if (key == "epoch") {
-            fields >> m.epoch;
-        } else if (key == "next") {
-            fields >> m.nextStreamId;
-        } else if (key == "stream") {
-            ManifestStream s;
-            fields >> s.id >> s.keepFrom;
-            std::getline(fields, s.name);
-            if (!s.name.empty() && s.name[0] == ' ') {
-                s.name.erase(0, 1);
-            }
-            m.streams.push_back(std::move(s));
-        } else {
-            return bad;
-        }
-        if (fields.fail()) {
-            return bad;
-        }
-    }
-    out = std::move(m);
     return Status::OK();
 }
 

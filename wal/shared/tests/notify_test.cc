@@ -24,9 +24,9 @@ protected:
         EXPECT_TRUE(s) << s.String();
         return log;
     }
-    std::unique_ptr<Stream> stream(SharedLog& log, const char* name) {
+    std::unique_ptr<Stream> stream(SharedLog& log, uint32_t id) {
         std::unique_ptr<Stream> s;
-        Status st = log.OpenStream(name, s);
+        Status st = log.OpenStream(id, s);
         EXPECT_TRUE(st) << st.String();
         return s;
     }
@@ -48,15 +48,10 @@ protected:
         std::atomic<int> fired{0};
         std::atomic<bool> durableOnAnotherThread{false};
         std::atomic<bool> cancelled{false};
-        std::string manifest;
         {
             auto log = open();
-            std::shared_ptr<Stream> s = stream(*log, "s");
+            std::shared_ptr<Stream> s = stream(*log, 0);
             LSN end = append(*s, std::string(100, 'x'));
-            // Changes the manifest the teardown saves last, so the wait
-            // below sees the teardown through.
-            s->Trim(end);
-            manifest = readFile(manifestPath(), 0, 4096);
             std::shared_ptr<void> keep = viaStream ? std::shared_ptr<void>(s)
                                                    : std::shared_ptr<void>(log);
             log->NotifyDurable(
@@ -73,14 +68,12 @@ protected:
         ASSERT_TRUE(waitFor([&] { return cancelled.load(); }));
         EXPECT_EQ(1, fired);
         EXPECT_TRUE(durableOnAnotherThread);
-        ASSERT_TRUE(waitFor(
-                [&] { return readFile(manifestPath(), 0, 4096) != manifest; }));
     }
 };
 
 TEST_F(NotifyTest, FiresInlineWhenAlreadyDurable) {
     auto log = open();
-    auto s = stream(*log, "s");
+    auto s = stream(*log, 0);
     LSN end = append(*s, "x");
     ASSERT_TRUE(s->WaitDurable(end));
     std::optional<Status> got;
@@ -97,7 +90,7 @@ TEST_F(NotifyTest, FiresInlineWhenAlreadyDurable) {
 TEST_F(NotifyTest, FiresFromABackgroundFlusherWithoutAWaiter) {
     config.MinFlushInterval = 20ms;
     auto log = open();
-    auto s = stream(*log, "s");
+    auto s = stream(*log, 0);
     const std::thread::id me = std::this_thread::get_id();
     std::atomic<bool> fired{false};
     std::atomic<bool> durableOnAnotherThread{false};
@@ -115,7 +108,7 @@ TEST_F(NotifyTest, FiresFromABackgroundFlusherWithoutAWaiter) {
 TEST_F(NotifyTest, IsNotAWaiterAndLeavesTheBatchWindowClosed) {
     config.MinFlushInterval = 30s;
     auto log = open();
-    auto s = stream(*log, "s");
+    auto s = stream(*log, 0);
     LSN end = append(*s, "x");
     std::atomic<bool> fired{false};
     log->NotifyDurable(end, [&](Status) { fired = true; });
@@ -131,7 +124,7 @@ TEST_F(NotifyTest, IsNotAWaiterAndLeavesTheBatchWindowClosed) {
 TEST_F(NotifyTest, FiresInLsnOrderAcrossOnePublish) {
     config.MinFlushInterval = 30s;
     auto log = open();
-    auto s = stream(*log, "s");
+    auto s = stream(*log, 0);
     std::vector<LSN> ends;
     for (int i = 0; i < 5; i++) {
         ends.push_back(append(*s, "r" + std::to_string(i)));
@@ -161,7 +154,7 @@ TEST_F(NotifyTest, FiresInLsnOrderAcrossOnePublish) {
 
 TEST_F(NotifyTest, FailureFiresTheErrorAndLaterRegistrationsFireInline) {
     auto log = open();
-    auto s = stream(*log, "s");
+    auto s = stream(*log, 0);
     LSN ok = append(*s, "ok");
     ASSERT_TRUE(s->WaitDurable(ok));
 
@@ -194,7 +187,7 @@ TEST_F(NotifyTest, FailureFiresTheErrorAndLaterRegistrationsFireInline) {
 
 TEST_F(NotifyTest, DestructorFiresCancelledForAnLsnNeverAppended) {
     auto log = open();
-    auto s = stream(*log, "s");
+    auto s = stream(*log, 0);
     std::optional<Status> got;
     log->NotifyDurable(log->Durable() + config.SegmentSize,
                        [&](Status st) { got = st; });
@@ -207,7 +200,7 @@ TEST_F(NotifyTest, DestructorFiresCancelledForAnLsnNeverAppended) {
 
 TEST_F(NotifyTest, DestructorFiresCancelledForACallbackRegisteredByAnother) {
     auto log = open();
-    auto s = stream(*log, "s");
+    auto s = stream(*log, 0);
     const LSN never = log->Durable() + config.SegmentSize;
     std::optional<Status> outer, inner;
     // The log is under destruction when outer runs; a raw pointer is the
@@ -240,7 +233,7 @@ TEST_F(NotifyTest, EveryRegistrationFiresExactlyOnceUnderLoad) {
     auto log = open();
     std::vector<std::unique_ptr<Stream>> streams;
     for (int t = 0; t < Threads; t++) {
-        streams.push_back(stream(*log, ("s" + std::to_string(t)).c_str()));
+        streams.push_back(stream(*log, t));
     }
     std::vector<std::atomic<int>> fired(Threads * Appends);
     std::atomic<int> total{0};

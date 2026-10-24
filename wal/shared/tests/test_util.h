@@ -71,9 +71,6 @@ protected:
         }
         return true;
     }
-    std::string manifestPath() const {
-        return dir + "/MANIFEST";
-    }
     bool exists(const std::string& path) const {
         return std::filesystem::exists(path);
     }

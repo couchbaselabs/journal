@@ -29,12 +29,6 @@ protected:
         ASSERT_TRUE(d.Write(geometry().SegmentStart(id) + SegmentHeaderSize,
                             std::string(BlockSize, fill)));
     }
-    Manifest manifestWith(LSN keepFrom) {
-        Manifest m;
-        m.nextStreamId = 1;
-        m.streams = {{0, "s", keepFrom}};
-        return m;
-    }
     std::vector<std::string> recycleFiles() {
         std::vector<std::string> out;
         for (auto& n : listDir()) {
@@ -74,7 +68,7 @@ TEST_F(MaintenanceTest, ReclaimParksSegmentsAndNewOnesReuseThem) {
     EXPECT_EQ(SegmentHeaderSize, d->Start());
 
     const LSN keepFrom = geometry().SegmentStart(2) + SegmentHeaderSize + 64;
-    d->Reclaim(keepFrom, manifestWith(keepFrom));
+    d->Reclaim(keepFrom);
     ASSERT_TRUE(waitFor([&] {
         return d->Start() == geometry().SegmentStart(2) + SegmentHeaderSize;
     }));
@@ -84,12 +78,6 @@ TEST_F(MaintenanceTest, ReclaimParksSegmentsAndNewOnesReuseThem) {
     EXPECT_EQ((std::vector<std::string>{"recycle-0.wal", "recycle-1.wal"}),
               recycleFiles());
     EXPECT_EQ(2u, stats(*d).NSegmentsReclaimed);
-
-    // The snapshot that justified the reclaim is on disk.
-    Manifest m;
-    ASSERT_TRUE(DecodeManifest(readFile(manifestPath(), 0, 4096), m));
-    ASSERT_EQ(1u, m.streams.size());
-    EXPECT_EQ(keepFrom, m.streams[0].keepFrom);
 
     // The next segment comes out of the pool, oldest first.
     writeInto(*d, 3);
@@ -108,7 +96,7 @@ TEST_F(MaintenanceTest, RestartAdoptsTheRecyclePool) {
         writeInto(*d, id);
     }
     const LSN keepFrom = geometry().SegmentStart(2) + SegmentHeaderSize;
-    d->Reclaim(keepFrom, manifestWith(keepFrom));
+    d->Reclaim(keepFrom);
     ASSERT_TRUE(waitFor([&] { return recycleFiles().size() == 2; }));
     d.reset();
 
@@ -127,7 +115,7 @@ TEST_F(MaintenanceTest, ReclaimStopsBelowKeepFromAndSpillsPastThePoolCap) {
         writeInto(*d, id);
     }
     const LSN keepFrom = geometry().SegmentStart(3) - 8;
-    d->Reclaim(keepFrom, manifestWith(keepFrom));
+    d->Reclaim(keepFrom);
     ASSERT_TRUE(waitFor([&] {
         return d->Start() == geometry().SegmentStart(2) + SegmentHeaderSize;
     }));
@@ -142,15 +130,20 @@ TEST_F(MaintenanceTest, ReclaimFailureIsCountedAndTheNextCallRetries) {
         writeInto(*d, id);
     }
     const LSN keepFrom = geometry().SegmentStart(1) + SegmentHeaderSize;
-    setWrite(ErrInjectionOps::FailWrite);
-    d->Reclaim(keepFrom, manifestWith(keepFrom));
+    auto setSize = [&](decltype(TestFileCallback::Size) fn) {
+        std::lock_guard<std::mutex> lk(ops->callbackMutex);
+        ops->Size = std::move(fn);
+    };
+    setSize([](BasicFile*, size_t*) {
+        return Status(Status::IOError, "stat");
+    });
+    d->Reclaim(keepFrom);
     ASSERT_TRUE(waitFor([&] { return stats(*d).NReclaimErrors == 1; }));
-    EXPECT_TRUE(exists(segmentPath(0)))
-            << "nothing removed before the manifest";
+    EXPECT_TRUE(exists(segmentPath(0)));
     EXPECT_EQ(SegmentHeaderSize, d->Start());
-    setWrite(ErrInjectionOps::TestWrite);
+    setSize(ErrInjectionOps::TestSize);
 
-    d->Reclaim(keepFrom, manifestWith(keepFrom));
+    d->Reclaim(keepFrom);
     ASSERT_TRUE(waitFor([&] { return d->Start() == keepFrom; }));
     EXPECT_FALSE(exists(segmentPath(0)));
     EXPECT_EQ(1u, stats(*d).NReclaimErrors);

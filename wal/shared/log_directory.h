@@ -1,7 +1,7 @@
 // LogDirectory: everything the log keeps on disk. Internal.
 //
-// Owns the segment files (create, prewrite, recycle, reclaim), the manifest,
-// the background maintenance thread, and the record scanner used both by
+// Owns the segment files (create, prewrite, recycle, reclaim), the
+// background maintenance thread, and the record scanner used both by
 // recovery and by LogReader. All file IO goes through
 // SharedLogConfig::FS.
 //
@@ -9,15 +9,10 @@
 //   <16 hex digits>.wal     live segment, id = LSN / SegmentSize
 //   recycle-<n>.wal         reclaimed segment parked for reuse
 //   prepare-<n>.wal         segment being built; removed by Open
-//   MANIFEST                stream registry and epoch (format.h)
-//   MANIFEST.tmp            in-progress manifest; ignored and removed by Open
 //
 // Invariants:
 //  - Live segment ids form one contiguous run [startSeg, ...]. Reclaim only
 //    removes from the front.
-//  - A segment is reclaimed only after a manifest whose keepFrom values
-//    justify it is durable, so a restart never finds a stream pinning a
-//    segment that is gone.
 //  - A segment's header is durable, under its final name, before any chunk
 //    is written into it. A crash mid-creation leaves only a prepare-* file.
 //  - Metadata work (rename, fallocate, prewrite, directory fsync) runs on the
@@ -82,15 +77,16 @@ public:
         // Geometry::NextChunkBase(tail).
         LSN tail{0};
         RecoveryStop stop{RecoveryStop::EmptyLog};
-        // Loaded registry. Its epoch is max(manifest, highest scanned) + 1,
-        // already persisted.
-        Manifest manifest;
+        // This life's epoch: one more than the highest in any segment header
+        // or record. Stamped into the tail segment's header before Open
+        // returns, and into every other segment before its first write.
+        uint32_t epoch{0};
     };
 
     // Creates the directory if needed, validates segment headers against
     // the config, scans for the tail, zeroes the rest of the tail's block
     // (a torn chunk's leftovers would otherwise read as a torn record in
-    // front of this life's data), and bumps and persists the epoch.
+    // front of this life's data), and picks the new epoch.
     static Status Open(const SharedLogConfig& config,
                        std::unique_ptr<LogDirectory>& out,
                        Recovery& recovery);
@@ -108,16 +104,10 @@ public:
     // used.
     Status Write(LSN lsn, Slice bytes);
 
-    // Atomically and durably replaces the manifest (tmp, fsync, rename,
-    // directory fsync). The epoch is the directory's; the caller's is
-    // ignored.
-    Status SaveManifest(const Manifest& manifest);
-
-    // Asynchronously: persist `snapshot`, then reclaim every segment wholly
-    // below keepFrom (park for reuse up to MaxRecycledSegments, else
-    // unlink). Failures are counted and retried by the next call. A newer
-    // request replaces a queued one.
-    void Reclaim(LSN keepFrom, Manifest snapshot);
+    // Asynchronously reclaims every segment wholly below keepFrom (park for
+    // reuse up to MaxRecycledSegments, else unlink). Failures are counted
+    // and retried by the next call. A newer request replaces a queued one.
+    void Reclaim(LSN keepFrom);
 
     // Positions a cursor at `from`, which must be a record boundary or a
     // segment's first record position, bounded by `bound` (InvalidLSN for

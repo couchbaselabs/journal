@@ -30,9 +30,8 @@ TEST(Crc32cTest, HardwareAndTableAgree) {
     }
 }
 
-// Bytes produced by shwal v1's encoder for the same inputs. The header's
-// reserved word (epoch here) is 0 in both.
-TEST(FormatTest, RecordMatchesShwalV1Fixture) {
+// Golden bytes: any change to the record layout is a format change.
+TEST(FormatTest, RecordMatchesGoldenBytes) {
     const uint8_t expected[40] = {
             0xd7, 0x6c, 0xd2, 0x1f, 0x05, 0x00, 0x00, 0x00, 0x00, 0x10,
             0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x07, 0x00, 0x00, 0x00,
@@ -53,27 +52,32 @@ TEST(FormatTest, RecordMatchesShwalV1Fixture) {
     EXPECT_EQ(0, memcmp(expectedEmpty, gotEmpty, sizeof(expectedEmpty)));
 }
 
-TEST(FormatTest, SegmentHeaderMatchesShwalV1Fixture) {
+TEST(FormatTest, SegmentHeaderMatchesGoldenBytes) {
     const uint8_t expected[44] = {
-            0x01, 0x00, 0x53, 0x48, 0x57, 0x57, 0x41, 0x4c, 0x02, 0x00, 0x00,
+            0x02, 0x00, 0x53, 0x48, 0x57, 0x57, 0x41, 0x4c, 0x02, 0x00, 0x00,
             0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x10, 0x00, 0x00, 0x00,
-            0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x87,
-            0xd6, 0x12, 0x00, 0x00, 0x00, 0x00, 0x00, 0x1c, 0x09, 0x8b, 0x6d};
+            0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x03, 0x00, 0x00, 0x00, 0x87,
+            0xd6, 0x12, 0x00, 0x00, 0x00, 0x00, 0x00, 0xc0, 0x3c, 0xb5, 0x5d};
     Geometry g{1u << 20, 65536};
-    SegmentHeader h = MakeSegmentHeader(2, g, 1234567);
+    SegmentHeader h = MakeSegmentHeader(2, g, 3, 1234567);
     EXPECT_EQ(0, memcmp(expected, &h, sizeof(expected)));
     EXPECT_TRUE(CheckSegmentHeader(h, 2, g));
 }
 
 TEST(FormatTest, SegmentHeaderRejections) {
     Geometry g{1u << 20, 65536};
-    SegmentHeader h = MakeSegmentHeader(2, g, 1);
+    SegmentHeader h = MakeSegmentHeader(2, g, 1, 1);
     EXPECT_EQ(Status::Corruption, CheckSegmentHeader(h, 3, g).ErrorCode());
 
     SegmentHeader badMagic = h;
-    badMagic.Magic ^= 1;
+    badMagic.Magic ^= 1ull << 40;
     EXPECT_EQ(Status::Corruption,
               CheckSegmentHeader(badMagic, 2, g).ErrorCode());
+
+    // An older format version is rejected as Invalid, not as damage.
+    SegmentHeader older = h;
+    older.Magic = SegmentMagicFamily | (SegmentFormatVersion - 1);
+    EXPECT_EQ(Status::Invalid, CheckSegmentHeader(older, 2, g).ErrorCode());
 
     SegmentHeader badCrc = h;
     badCrc.CreateTimeUs++;
@@ -83,6 +87,14 @@ TEST(FormatTest, SegmentHeaderRejections) {
               CheckSegmentHeader(h, 2, Geometry{2u << 20, 65536}).ErrorCode());
     EXPECT_EQ(Status::Invalid,
               CheckSegmentHeader(h, 2, Geometry{1u << 20, 131072}).ErrorCode());
+}
+
+TEST(FormatTest, SetSegmentEpochRefreshesTheCrc) {
+    Geometry g{1u << 20, 65536};
+    SegmentHeader h = MakeSegmentHeader(2, g, 1, 1);
+    SetSegmentEpoch(h, 9);
+    EXPECT_EQ(9u, h.Epoch);
+    EXPECT_TRUE(CheckSegmentHeader(h, 2, g));
 }
 
 TEST(FormatTest, RecordSizeRoundsToEight) {
@@ -202,48 +214,4 @@ TEST_F(CheckRecordTest, NeedMoreWhenTheRecordExtendsPastAvail) {
     put(0, "payload");
     EXPECT_EQ(RecordCheck::NeedMore, check(0, RecordHeaderSize + 3));
     EXPECT_EQ(RecordCheck::NeedMore, check(BlockSize, BlockSize - 1));
-}
-
-TEST(ManifestTest, RoundTrip) {
-    Manifest m;
-    m.epoch = 12;
-    m.nextStreamId = 4;
-    m.streams = {{0, "kvstore-0", 4096}, {3, "name with spaces", 1 << 30}};
-    std::string bytes = EncodeManifest(m);
-    Manifest back;
-    ASSERT_TRUE(DecodeManifest(bytes, back));
-    EXPECT_EQ(12u, back.epoch);
-    EXPECT_EQ(4u, back.nextStreamId);
-    ASSERT_EQ(2u, back.streams.size());
-    EXPECT_EQ(0u, back.streams[0].id);
-    EXPECT_EQ("kvstore-0", back.streams[0].name);
-    EXPECT_EQ(4096u, back.streams[0].keepFrom);
-    EXPECT_EQ(3u, back.streams[1].id);
-    EXPECT_EQ("name with spaces", back.streams[1].name);
-    EXPECT_EQ(1u << 30, back.streams[1].keepFrom);
-
-    Manifest empty;
-    ASSERT_TRUE(DecodeManifest(EncodeManifest(empty), back));
-    EXPECT_TRUE(back.streams.empty());
-}
-
-TEST(ManifestTest, CorruptionIsRejected) {
-    Manifest m;
-    m.epoch = 1;
-    m.streams = {{0, "a", 0}};
-    std::string bytes = EncodeManifest(m);
-    Manifest back;
-
-    std::string flipped = bytes;
-    flipped[bytes.find("epoch 1") + 6] = '2';
-    EXPECT_EQ(Status::Corruption, DecodeManifest(flipped, back).ErrorCode());
-
-    std::string truncated = bytes.substr(0, bytes.size() / 2);
-    EXPECT_EQ(Status::Corruption, DecodeManifest(truncated, back).ErrorCode());
-
-    EXPECT_EQ(Status::Corruption, DecodeManifest(Slice(), back).ErrorCode());
-    EXPECT_EQ(Status::Corruption,
-              DecodeManifest("garbage\ncrc 0\n", back).ErrorCode());
-    EXPECT_EQ(Status::Corruption,
-              DecodeManifest("garbage\ncrc zz\n", back).ErrorCode());
 }

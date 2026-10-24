@@ -86,7 +86,7 @@ TEST_F(StressTest, SixtyFourWritersEightStreamsReplayAndVerify) {
     std::vector<std::unique_ptr<Stream>> streams;
     for (int i = 0; i < Streams; i++) {
         std::unique_ptr<Stream> s;
-        ASSERT_TRUE(log->OpenStream("s" + std::to_string(i), s));
+        ASSERT_TRUE(log->OpenStream(i, s));
         streams.push_back(std::move(s));
     }
 
@@ -140,8 +140,11 @@ TEST_F(StressTest, SixtyFourWritersEightStreamsReplayAndVerify) {
     EXPECT_EQ(st.Durable, log->GetStats().RecoveredTail);
     for (int i = 0; i < Streams; i++) {
         std::unique_ptr<Stream> s;
-        ASSERT_TRUE(log->OpenStream("s" + std::to_string(i), s));
+        ASSERT_TRUE(log->OpenStream(i, s));
         verify(*log, *s, perStream[i]);
+        streams.push_back(std::move(s));
+    }
+    for (auto& s : streams) {
         s->Trim(log->Durable());
     }
     for (int i = 0; i < 5000 && log->Start() == SegmentHeaderSize; i++) {

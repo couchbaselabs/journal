@@ -19,8 +19,6 @@ namespace {
 
 using Clock = std::chrono::steady_clock;
 
-constexpr const char* ManifestName = "MANIFEST";
-constexpr const char* ManifestTmpName = "MANIFEST.tmp";
 constexpr size_t PrewriteBufferSize = 4u << 20;
 
 uint64_t usSince(Clock::time_point t0) {
@@ -77,7 +75,8 @@ Status readSegmentHeader(const FileSystem& fs,
                          const std::string& dir,
                          uint64_t id,
                          const Geometry& geometry,
-                         std::unique_ptr<File>& file) {
+                         std::unique_ptr<File>& file,
+                         SegmentHeader& header) {
     file = fs.MakeFile(segmentPathIn(dir, id));
     Status s = file->Open(File::ReadOnly);
     if (!s) {
@@ -93,9 +92,8 @@ Status readSegmentHeader(const FileSystem& fs,
         return Status(Status::Corruption,
                       segmentPathIn(dir, id) + ": truncated header");
     }
-    SegmentHeader h;
-    memcpy(&h, block.data, sizeof(h));
-    s = CheckSegmentHeader(h, id, geometry);
+    memcpy(&header, block.data, sizeof(header));
+    s = CheckSegmentHeader(header, id, geometry);
     if (!s) {
         return Status(s, segmentPathIn(dir, id));
     }
@@ -183,7 +181,8 @@ struct Scanner::Impl {
     bool openSegment(uint64_t seg) {
         windowLen = 0;
         fileSegment = InvalidLSN;
-        Status s = readSegmentHeader(fs, dir, seg, geometry, file);
+        SegmentHeader header;
+        Status s = readSegmentHeader(fs, dir, seg, geometry, file, header);
         if (s.ErrorCode() == Status::NotFound) {
             end(tail == pos && stop == RecoveryStop::EmptyLog
                         ? RecoveryStop::EmptyLog
@@ -354,9 +353,6 @@ struct LogDirectory::Impl {
     std::map<uint64_t, std::unique_ptr<File>> files; // write handles
     std::atomic<uint64_t> startSeg{0};
 
-    std::mutex manifestMutex;
-    uint64_t savedVersion{0}; // guarded by manifestMutex
-
     // Reclaimed segments parked for reuse, oldest first. Renaming one into
     // place is far cheaper than allocating and prewriting a fresh file.
     std::mutex poolMutex;
@@ -371,7 +367,6 @@ struct LogDirectory::Impl {
     std::mutex reclaimMutex;
     bool reclaimPending{false};
     LSN reclaimKeepFrom{0};
-    Manifest reclaimSnapshot;
 
     alignas(64) std::atomic<uint64_t> nSegmentsCreated{0};
     std::atomic<uint64_t> nSegmentsRecycled{0};
@@ -414,13 +409,15 @@ struct LogDirectory::Impl {
     struct Listing {
         std::vector<uint64_t> live; // sorted
         std::vector<std::string> recycle;
-        std::vector<std::string> leftovers; // prepare-*, MANIFEST.tmp
-        bool manifest{false};
+        std::vector<std::string> leftovers; // prepare-*
     };
     Status list(Listing& out) const;
-    Status validateSegmentHeaders(const std::vector<uint64_t>& live) const;
-    Status loadManifest(Manifest& out) const;
-    Status saveManifest(const Manifest& manifest);
+    // Validates every live segment's header and returns the highest epoch.
+    Status scanHeaders(const std::vector<uint64_t>& live,
+                       uint32_t& maxEpoch) const;
+    // Raises segment `id`'s header epoch to this life's, durably. A no-op
+    // when it is already there.
+    Status stampEpoch(uint64_t id);
 
     // Zeroes the rest of the block that holds the recovered tail, so what a
     // torn chunk left after the last valid record cannot read as a torn
@@ -440,7 +437,7 @@ struct LogDirectory::Impl {
     void requestSegment(uint64_t id);
     void notifyMaintenance();
     void maintenanceLoop();
-    Status reclaim(LSN keepFrom, const Manifest& snapshot);
+    Status reclaim(LSN keepFrom);
 };
 
 Status LogDirectory::Impl::list(Listing& out) const {
@@ -456,10 +453,8 @@ Status LogDirectory::Impl::list(Listing& out) const {
             out.live.push_back(id);
         } else if (name.rfind("recycle-", 0) == 0) {
             out.recycle.push_back(entry.path().string());
-        } else if (name.rfind("prepare-", 0) == 0 || name == ManifestTmpName) {
+        } else if (name.rfind("prepare-", 0) == 0) {
             out.leftovers.push_back(entry.path().string());
-        } else if (name == ManifestName) {
-            out.manifest = true;
         }
     }
     std::sort(out.live.begin(), out.live.end());
@@ -467,16 +462,47 @@ Status LogDirectory::Impl::list(Listing& out) const {
     return Status::OK();
 }
 
-Status LogDirectory::Impl::validateSegmentHeaders(
-        const std::vector<uint64_t>& live) const {
+Status LogDirectory::Impl::scanHeaders(const std::vector<uint64_t>& live,
+                                       uint32_t& maxEpoch) const {
     for (uint64_t id : live) {
         std::unique_ptr<File> f;
-        Status s = readSegmentHeader(config.FS, dir, id, geometry, f);
+        SegmentHeader h;
+        Status s = readSegmentHeader(config.FS, dir, id, geometry, f, h);
         if (!s) {
             return s;
         }
+        maxEpoch = std::max(maxEpoch, h.Epoch);
     }
     return Status::OK();
+}
+
+Status LogDirectory::Impl::stampEpoch(uint64_t id) {
+    auto f = config.FS.MakeFile(segmentPath(id));
+    Status s = f->Open(File::ReadWrite);
+    if (!s) {
+        return s;
+    }
+    AlignedBuffer block(BlockSize);
+    size_t n = 0;
+    s = f->Read(0, BlockSize, block.data, &n);
+    if (s && n < sizeof(SegmentHeader)) {
+        s = Status(Status::Corruption, segmentPath(id) + ": truncated header");
+    }
+    SegmentHeader h;
+    if (s) {
+        memcpy(&h, block.data, sizeof(h));
+        s = CheckSegmentHeader(h, id, geometry);
+    }
+    if (s && h.Epoch < epoch) {
+        SetSegmentEpoch(h, epoch);
+        memcpy(block.data, &h, sizeof(h));
+        s = f->Write(0, block.data, BlockSize);
+        if (s) {
+            s = f->Sync();
+        }
+    }
+    Status closed = f->Close();
+    return s ? closed : s;
 }
 
 Status LogDirectory::Impl::cleanTail(LSN tail) {
@@ -532,62 +558,6 @@ Status LogDirectory::Impl::sealTail(LSN tail, uint32_t epoch) {
     }
     Status closed = f->Close();
     return s ? closed : s;
-}
-
-Status LogDirectory::Impl::loadManifest(Manifest& out) const {
-    auto f = config.FS.MakeFile(path(ManifestName));
-    Status s = f->Open(File::ReadOnly);
-    if (!s) {
-        return s;
-    }
-    size_t size = 0;
-    s = f->Size(&size);
-    if (!s) {
-        return s;
-    }
-    std::string bytes(size, '\0');
-    s = f->Read(0, size, bytes.data());
-    if (!s) {
-        return s;
-    }
-    return DecodeManifest(bytes, out);
-}
-
-Status LogDirectory::Impl::saveManifest(const Manifest& manifest) {
-    std::lock_guard<std::mutex> lk(manifestMutex);
-    // A newer manifest is already durable. It justifies any reclaim the
-    // older one did: keepFrom only rises and new streams pin at Durable().
-    if (manifest.version < savedVersion) {
-        return Status::OK();
-    }
-    Manifest m = manifest;
-    m.epoch = epoch;
-    const std::string bytes = EncodeManifest(m);
-    auto f = config.FS.MakeFile(path(ManifestTmpName));
-    Status s = f->Open(File::ReadWrite | File::Create | File::Trunc);
-    if (!s) {
-        return s;
-    }
-    s = f->Write(0, bytes.data(), bytes.size());
-    if (s) {
-        s = f->Sync();
-    }
-    Status closed = f->Close();
-    if (!s) {
-        return s;
-    }
-    if (!closed) {
-        return closed;
-    }
-    s = config.FS.Rename(path(ManifestTmpName), path(ManifestName));
-    if (!s) {
-        return s;
-    }
-    s = dirHandle->Sync();
-    if (s) {
-        savedVersion = manifest.version;
-    }
-    return s;
 }
 
 int LogDirectory::Impl::writeFlags() const {
@@ -648,7 +618,7 @@ Status LogDirectory::Impl::buildSegment(uint64_t id, bool prewrite) {
     AlignedBuffer block(BlockSize);
     const auto now = std::chrono::duration_cast<std::chrono::microseconds>(
             std::chrono::system_clock::now().time_since_epoch());
-    SegmentHeader h = MakeSegmentHeader(id, geometry, now.count());
+    SegmentHeader h = MakeSegmentHeader(id, geometry, epoch, now.count());
     memcpy(block.data, &h, sizeof(h));
     s = f->Write(0, block.data, BlockSize);
     if (s) {
@@ -689,9 +659,11 @@ Status LogDirectory::Impl::prepareSegment(uint64_t id, bool prewrite) {
     }
     if (!present) {
         s = buildSegment(id, prewrite);
-        if (!s) {
-            return s;
-        }
+    } else {
+        s = stampEpoch(id);
+    }
+    if (!s) {
+        return s;
     }
     auto f = config.FS.MakeFile(segmentPath(id));
     s = f->Open(writeFlags());
@@ -755,18 +727,16 @@ void LogDirectory::Impl::maintenanceLoop() {
         }
         bool pending = false;
         LSN keepFrom = 0;
-        Manifest snapshot;
         {
             std::lock_guard<std::mutex> rl(reclaimMutex);
             pending = reclaimPending;
             if (pending) {
                 reclaimPending = false;
                 keepFrom = reclaimKeepFrom;
-                snapshot = std::move(reclaimSnapshot);
             }
         }
         if (pending) {
-            if (!reclaim(keepFrom, snapshot)) {
+            if (!reclaim(keepFrom)) {
                 nReclaimErrors.fetch_add(1, std::memory_order_relaxed);
             }
             worked = true;
@@ -777,13 +747,8 @@ void LogDirectory::Impl::maintenanceLoop() {
     }
 }
 
-Status LogDirectory::Impl::reclaim(LSN keepFrom, const Manifest& snapshot) {
-    // The manifest that justifies the deletion goes first: a restart must
-    // never find a stream pinning a segment that is gone.
-    Status s = saveManifest(snapshot);
-    if (!s) {
-        return s;
-    }
+Status LogDirectory::Impl::reclaim(LSN keepFrom) {
+    Status s;
     const uint64_t limit = geometry.SegmentOf(keepFrom);
     bool removed = false;
     for (uint64_t id = startSeg.load(std::memory_order_acquire); id < limit;
@@ -862,20 +827,13 @@ Status LogDirectory::Open(const SharedLogConfig& config,
             return s;
         }
     }
-    s = impl->validateSegmentHeaders(listing.live);
+    uint32_t seenEpoch = 0;
+    s = impl->scanHeaders(listing.live, seenEpoch);
     if (!s) {
         return s;
     }
 
     Recovery rec;
-    if (listing.manifest) {
-        s = impl->loadManifest(rec.manifest);
-        if (!s) {
-            return s;
-        }
-    }
-
-    uint32_t scannedEpoch = 0;
     if (listing.live.empty()) {
         rec.tail = 0;
         rec.stop = RecoveryStop::EmptyLog;
@@ -891,14 +849,13 @@ Status LogDirectory::Open(const SharedLogConfig& config,
         }
         rec.tail = scan.Tail();
         rec.stop = scan.Stop();
-        scannedEpoch = scan.MaxEpoch();
+        seenEpoch = std::max(seenEpoch, scan.MaxEpoch());
         if (rec.tail % BlockSize != 0) {
             s = impl->cleanTail(rec.tail);
         } else if (scan.impl->stoppedInsideChunk()) {
             // The pad carries this life's epoch, so whatever the torn chunk
             // left beyond it reads as a ghost.
-            s = impl->sealTail(rec.tail,
-                               std::max(rec.manifest.epoch, scannedEpoch) + 1);
+            s = impl->sealTail(rec.tail, seenEpoch + 1);
             rec.tail += RecordHeaderSize;
         }
         if (!s) {
@@ -906,11 +863,18 @@ Status LogDirectory::Open(const SharedLogConfig& config,
         }
     }
 
-    impl->epoch = std::max(rec.manifest.epoch, scannedEpoch) + 1;
-    rec.manifest.epoch = impl->epoch;
-    s = impl->saveManifest(rec.manifest);
-    if (!s) {
-        return s;
+    impl->epoch = seenEpoch + 1;
+    rec.epoch = impl->epoch;
+    // The tail segment must carry this epoch before the first write; a new
+    // one is stamped when it is built. Done here, ahead of any reader, so
+    // the rewrite cannot race a header read.
+    const uint64_t tailSeg =
+            impl->geometry.SegmentOf(impl->geometry.NextChunkBase(rec.tail));
+    if (std::binary_search(listing.live.begin(), listing.live.end(), tailSeg)) {
+        s = impl->stampEpoch(tailSeg);
+        if (!s) {
+            return s;
+        }
     }
     impl->startSeg.store(
             listing.live.empty()
@@ -922,21 +886,19 @@ Status LogDirectory::Open(const SharedLogConfig& config,
 
     Impl* d = impl.get();
     d->maintenance = std::thread([d] { d->maintenanceLoop(); });
-    d->requestSegment(
-            d->geometry.SegmentOf(d->geometry.NextChunkBase(rec.tail)));
+    d->requestSegment(tailSeg);
 
     recovery = std::move(rec);
     out.reset(new LogDirectory(std::move(impl)));
     return Status::OK();
 }
 
-void LogDirectory::Reclaim(LSN keepFrom, Manifest snapshot) {
+void LogDirectory::Reclaim(LSN keepFrom) {
     Impl& d = *impl;
     {
         std::lock_guard<std::mutex> rl(d.reclaimMutex);
         d.reclaimPending = true;
         d.reclaimKeepFrom = keepFrom;
-        d.reclaimSnapshot = std::move(snapshot);
     }
     d.notifyMaintenance();
 }
@@ -981,10 +943,6 @@ Status LogDirectory::Write(LSN lsn, Slice bytes) {
         d.requestSegment(segId + 1);
     }
     return Status::OK();
-}
-
-Status LogDirectory::SaveManifest(const Manifest& manifest) {
-    return impl->saveManifest(manifest);
 }
 
 LSN LogDirectory::Start() const {

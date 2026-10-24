@@ -1,0 +1,400 @@
+#include "wal/shared/chunk_ring.h"
+
+#include <cassert>
+#include <cstdlib>
+#include <cstring>
+#include <thread>
+
+namespace magma::shared_log {
+
+namespace {
+
+using Clock = std::chrono::steady_clock;
+
+enum ChunkState : uint32_t { Free = 0, Active = 1, Sealed = 2 };
+
+uint64_t usSince(Clock::time_point t0) {
+    return std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() -
+                                                                 t0)
+            .count();
+}
+
+void bump(std::atomic<uint64_t>& max,
+          std::atomic<uint64_t>& total,
+          uint64_t v) {
+    total.fetch_add(v, std::memory_order_relaxed);
+    uint64_t cur = max.load(std::memory_order_relaxed);
+    while (v > cur &&
+           !max.compare_exchange_weak(cur, v, std::memory_order_relaxed)) {
+    }
+}
+
+} // namespace
+
+struct alignas(64) ChunkRing::Chunk {
+    // Reservation cursor. Writers fetch_add. Reset only by rotate.
+    alignas(64) std::atomic<uint64_t> tail{0};
+    // Bytes fully copied into this chunk.
+    alignas(64) std::atomic<uint64_t> committed{0};
+    alignas(64) std::atomic<uint32_t> state{Free};
+    // Writers that currently hold a pointer to this chunk.
+    alignas(64) std::atomic<uint64_t> pins{0};
+    // Generation this slot serves. Stored before rotate waits for pins to
+    // drain, so a writer that pins late always sees the mismatch.
+    alignas(64) std::atomic<uint64_t> gen{0};
+
+    // Written only by the closer (or the constructor) before the chunk is
+    // made active; read by writers and the flusher after that.
+    LSN base{0};
+    uint64_t end{0};
+    Clock::time_point activated;
+    std::byte* data{nullptr};
+};
+
+struct ChunkRing::Counters {
+    alignas(64) std::atomic<uint64_t> nAppends{0};
+    std::atomic<uint64_t> nAppendBytes{0};
+    alignas(64) std::atomic<uint64_t> nForcedSeals{0};
+    std::atomic<uint64_t> nBackpressureWaits{0};
+    std::atomic<uint64_t> nRotationSpins{0};
+    alignas(64) std::atomic<uint64_t> sealWaitUsMax{0};
+    std::atomic<uint64_t> sealWaitUsTotal{0};
+    std::atomic<uint64_t> publishWaitUsMax{0};
+    std::atomic<uint64_t> publishWaitUsTotal{0};
+};
+
+ChunkRing::Flush::Flush(Chunk& c, uint64_t g) : chunk(&c), gen(g) {
+}
+
+ChunkRing::Flush::Flush(Flush&& o) noexcept : chunk(o.chunk), gen(o.gen) {
+    o.chunk = nullptr;
+}
+
+ChunkRing::Flush::~Flush() {
+    assert(chunk == nullptr && "Flush dropped without Publish");
+}
+
+LSN ChunkRing::Flush::Base() const {
+    return chunk->base;
+}
+
+Slice ChunkRing::Flush::Bytes() const {
+    return Slice(reinterpret_cast<const char*>(chunk->data),
+                 AlignUp(chunk->end, BlockSize));
+}
+
+ChunkRing::ChunkRing(const Geometry& geometry,
+                     uint32_t numChunks,
+                     uint32_t maxInFlight,
+                     BatchWindow window,
+                     uint32_t epoch,
+                     LSN base)
+    : geometry(geometry),
+      numChunks(numChunks),
+      maxInFlight(maxInFlight),
+      window(window),
+      epoch(epoch),
+      chunks(new Chunk[numChunks]),
+      durable(base),
+      counters(std::make_unique<Counters>()) {
+    for (uint32_t i = 0; i < numChunks; i++) {
+        Chunk& c = chunks[i];
+        void* p = nullptr;
+        if (posix_memalign(&p, BlockSize, geometry.chunkSize) != 0) {
+            throw std::bad_alloc();
+        }
+        memset(p, 0, geometry.chunkSize);
+        c.data = static_cast<std::byte*>(p);
+        // Inactive slots look closed, so a stale reservation cannot fit.
+        c.tail.store(geometry.chunkSize, std::memory_order_relaxed);
+        c.gen.store(~0ull, std::memory_order_relaxed);
+    }
+    Chunk& first = chunks[0];
+    first.gen.store(0, std::memory_order_relaxed);
+    first.base = base;
+    first.tail.store(0, std::memory_order_relaxed);
+    first.activated = Clock::now();
+    first.state.store(Active, std::memory_order_release);
+}
+
+ChunkRing::~ChunkRing() {
+    for (uint32_t i = 0; i < numChunks; i++) {
+        free(chunks[i].data);
+    }
+}
+
+ChunkRing::Chunk& ChunkRing::slot(uint64_t gen) const {
+    return chunks[gen % numChunks];
+}
+
+void ChunkRing::rotate(Chunk& closing) {
+    const uint64_t g = closing.gen.load(std::memory_order_relaxed);
+    Chunk& n = slot(g + 1);
+    uint32_t st = n.state.load(std::memory_order_acquire);
+    while (st != Free) {
+        counters->nBackpressureWaits.fetch_add(1, std::memory_order_relaxed);
+        n.state.wait(st, std::memory_order_acquire);
+        st = n.state.load(std::memory_order_acquire);
+    }
+    // Invalidate the slot for stale writers before draining their pins:
+    // with both sides sequentially consistent, a writer either pins before
+    // this store and is waited for, or sees the new generation and leaves.
+    n.gen.store(g + 1, std::memory_order_seq_cst);
+    while (n.pins.load(std::memory_order_seq_cst) != 0) {
+        CpuRelax();
+    }
+    n.base = geometry.NextChunkBase(closing.base + closing.end);
+    n.end = 0;
+    n.committed.store(0, std::memory_order_relaxed);
+    n.activated = Clock::now();
+    n.tail.store(0, std::memory_order_release);
+    n.state.store(Active, std::memory_order_release);
+
+    activeGen.store(g + 1, std::memory_order_release);
+
+    closing.state.store(Sealed, std::memory_order_release);
+    closing.state.notify_all();
+}
+
+Status ChunkRing::Append(uint32_t streamId,
+                         uint32_t txnSeq,
+                         uint16_t flags,
+                         Slice payload,
+                         RecordSpan& span) {
+    if (failed.load(std::memory_order_acquire)) {
+        return Failure();
+    }
+    const uint64_t n = RecordSize(static_cast<uint32_t>(payload.Len()));
+    const uint64_t capacity = geometry.chunkSize;
+    for (;;) {
+        const uint64_t idx = activeGen.load(std::memory_order_acquire);
+        Chunk& c = slot(idx);
+        c.pins.fetch_add(1, std::memory_order_seq_cst);
+        if (c.gen.load(std::memory_order_seq_cst) != idx) {
+            // Stale view of activeGen: this slot now serves a different
+            // generation. Drop the pin and re-read.
+            c.pins.fetch_sub(1, std::memory_order_release);
+            counters->nRotationSpins.fetch_add(1, std::memory_order_relaxed);
+            continue;
+        }
+        const uint64_t pos = c.tail.fetch_add(n, std::memory_order_acq_rel);
+
+        if (pos + n <= capacity) {
+            // We own [pos, pos+n). The chunk cannot be recycled until our
+            // bytes are counted in `committed`, so base is stable here.
+            const LSN lsn = c.base + pos;
+            EncodeRecord(
+                    c.data + pos, lsn, streamId, txnSeq, flags, epoch, payload);
+            const bool exactFit = pos + n == capacity;
+            c.committed.fetch_add(n, std::memory_order_release);
+            counters->nAppends.fetch_add(1, std::memory_order_relaxed);
+            counters->nAppendBytes.fetch_add(n, std::memory_order_relaxed);
+            span = {lsn, lsn + n};
+            if (exactFit) {
+                // No later reservation can land inside this chunk, so this
+                // writer is its closer.
+                c.end = capacity;
+                rotate(c);
+            }
+            c.pins.fetch_sub(1, std::memory_order_release);
+            return Status::OK();
+        }
+
+        if (pos < capacity) {
+            // Unique closer: exactly one reservation moves tail from below
+            // capacity to at or above it.
+            c.end = pos;
+            rotate(c);
+            c.pins.fetch_sub(1, std::memory_order_release);
+        } else {
+            // Someone else is closing; wait for the new generation.
+            c.pins.fetch_sub(1, std::memory_order_release);
+            counters->nRotationSpins.fetch_add(1, std::memory_order_relaxed);
+            for (int i = 0; i < 64; i++) {
+                if (activeGen.load(std::memory_order_acquire) != idx) {
+                    break;
+                }
+                CpuRelax();
+            }
+            if (activeGen.load(std::memory_order_acquire) == idx) {
+                std::this_thread::yield();
+            }
+        }
+        if (failed.load(std::memory_order_acquire)) {
+            return Failure();
+        }
+    }
+}
+
+bool ChunkRing::forceSeal(Chunk& c) {
+    const uint64_t pos =
+            c.tail.fetch_add(geometry.chunkSize, std::memory_order_acq_rel);
+    if (pos >= geometry.chunkSize) {
+        return false; // a writer beat us to it
+    }
+    c.end = pos;
+    rotate(c);
+    counters->nForcedSeals.fetch_add(1, std::memory_order_relaxed);
+    return true;
+}
+
+bool ChunkRing::windowOpen(const Chunk& c) const {
+    const auto age = std::chrono::duration_cast<std::chrono::microseconds>(
+            Clock::now() - c.activated);
+    const uint64_t have = c.committed.load(std::memory_order_acquire);
+    const bool tooSoon = age < window.minInterval;
+    const bool tooSmall = window.minBytes && have < window.minBytes &&
+                          age < window.minInterval * 8;
+    return !(tooSoon || tooSmall);
+}
+
+std::optional<ChunkRing::Flush> ChunkRing::TryClaim(Urgency urgency) {
+    Chunk* c = nullptr;
+    uint64_t g = 0;
+    {
+        // try_lock, never block: a waiting writer must not convoy behind
+        // every other waiting writer just to discover there is no work.
+        if (!claimMutex.try_lock()) {
+            return std::nullopt;
+        }
+        std::lock_guard<std::mutex> lk(claimMutex, std::adopt_lock);
+        if (inFlight.load(std::memory_order_relaxed) >= maxInFlight) {
+            return std::nullopt;
+        }
+        g = claimGen.load(std::memory_order_relaxed);
+        Chunk& cc = slot(g);
+        if (cc.gen.load(std::memory_order_acquire) != g) {
+            return std::nullopt; // generation g does not exist yet
+        }
+        const uint32_t st = cc.state.load(std::memory_order_acquire);
+        if (st == Free) {
+            return std::nullopt;
+        }
+        if (st == Active) {
+            if (cc.committed.load(std::memory_order_acquire) == 0) {
+                return std::nullopt;
+            }
+            // Hold the chunk open for the batch window so commits gather
+            // into one write. Sealing on the very first commit produces
+            // batches of one and drives the sync rate straight back up.
+            if (urgency == Urgency::Batched && !windowOpen(cc)) {
+                return std::nullopt;
+            }
+            forceSeal(cc);
+        }
+        claimGen.store(g + 1, std::memory_order_relaxed);
+        inFlight.fetch_add(1, std::memory_order_acq_rel);
+        c = &cc;
+    }
+
+    // A natural closer may still be inside rotate(), and writers may still
+    // be copying their reservations.
+    const auto t0 = Clock::now();
+    while (c->state.load(std::memory_order_acquire) != Sealed) {
+        CpuRelax();
+    }
+    while (c->committed.load(std::memory_order_acquire) < c->end) {
+        CpuRelax();
+    }
+    bump(counters->sealWaitUsMax, counters->sealWaitUsTotal, usSince(t0));
+
+    const uint64_t padded = AlignUp(c->end, BlockSize);
+    if (padded > c->end) {
+        memset(c->data + c->end, 0, padded - c->end);
+    }
+    return Flush(*c, g);
+}
+
+void ChunkRing::Publish(Flush&& flush, const Status& writeStatus) {
+    Chunk& c = *flush.chunk;
+    const uint64_t g = flush.gen;
+    flush.chunk = nullptr;
+
+    // Durability is published strictly in generation order, so a reader
+    // never sees a hole.
+    const auto t0 = Clock::now();
+    uint64_t cur = publishGen.load(std::memory_order_acquire);
+    while (cur != g) {
+        publishGen.wait(cur, std::memory_order_acquire);
+        cur = publishGen.load(std::memory_order_acquire);
+    }
+    bump(counters->publishWaitUsMax, counters->publishWaitUsTotal, usSince(t0));
+
+    if (!writeStatus) {
+        std::lock_guard<std::mutex> lk(failureMutex);
+        if (!failed.load(std::memory_order_relaxed)) {
+            failure = writeStatus;
+            failed.store(true, std::memory_order_release);
+        }
+    } else if (!failed.load(std::memory_order_acquire)) {
+        durable.store(c.base + c.end, std::memory_order_release);
+    }
+
+    c.state.store(Free, std::memory_order_release);
+    c.state.notify_all();
+    publishGen.store(g + 1, std::memory_order_release);
+    publishGen.notify_all();
+    inFlight.fetch_sub(1, std::memory_order_acq_rel);
+    publishSeq.fetch_add(1, std::memory_order_release);
+    publishSeq.notify_all();
+}
+
+LSN ChunkRing::Durable() const {
+    return durable.load(std::memory_order_acquire);
+}
+
+void ChunkRing::WaitDurableChange(LSN seen) const {
+    const uint64_t seq = publishSeq.load(std::memory_order_acquire);
+    if (durable.load(std::memory_order_acquire) != seen ||
+        failed.load(std::memory_order_acquire)) {
+        return;
+    }
+    publishSeq.wait(seq, std::memory_order_acquire);
+}
+
+uint32_t ChunkRing::InFlight() const {
+    return inFlight.load(std::memory_order_acquire);
+}
+
+Status ChunkRing::Failure() const {
+    if (!failed.load(std::memory_order_acquire)) {
+        return Status::OK();
+    }
+    std::lock_guard<std::mutex> lk(failureMutex);
+    return failure;
+}
+
+bool ChunkRing::Drained() const {
+    if (inFlight.load(std::memory_order_acquire) != 0) {
+        return false;
+    }
+    const uint64_t g = claimGen.load(std::memory_order_acquire);
+    const Chunk& c = slot(g);
+    if (c.gen.load(std::memory_order_acquire) != g) {
+        return true;
+    }
+    const uint32_t st = c.state.load(std::memory_order_acquire);
+    return st == Free ||
+           (st == Active && c.committed.load(std::memory_order_acquire) == 0);
+}
+
+void ChunkRing::AddStats(SharedLogStats& s) const {
+    const Counters& k = *counters;
+    s.NAppends += k.nAppends.load(std::memory_order_relaxed);
+    s.NAppendBytes += k.nAppendBytes.load(std::memory_order_relaxed);
+    s.NForcedSeals += k.nForcedSeals.load(std::memory_order_relaxed);
+    s.NBackpressureWaits +=
+            k.nBackpressureWaits.load(std::memory_order_relaxed);
+    s.NRotationSpins += k.nRotationSpins.load(std::memory_order_relaxed);
+    s.SealWaitUsMax = std::max(s.SealWaitUsMax,
+                               k.sealWaitUsMax.load(std::memory_order_relaxed));
+    s.SealWaitUsTotal += k.sealWaitUsTotal.load(std::memory_order_relaxed);
+    s.PublishWaitUsMax =
+            std::max(s.PublishWaitUsMax,
+                     k.publishWaitUsMax.load(std::memory_order_relaxed));
+    s.PublishWaitUsTotal +=
+            k.publishWaitUsTotal.load(std::memory_order_relaxed);
+    s.Durable = Durable();
+}
+
+} // namespace magma::shared_log

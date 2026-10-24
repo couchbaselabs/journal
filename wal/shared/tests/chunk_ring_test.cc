@@ -1,0 +1,365 @@
+#include "wal/shared/chunk_ring.h"
+
+#include <gtest/gtest.h>
+
+#include <atomic>
+#include <map>
+#include <random>
+#include <set>
+#include <thread>
+#include <vector>
+
+using namespace magma;
+using namespace magma::shared_log;
+using namespace std::chrono_literals;
+
+namespace {
+
+constexpr uint32_t ChunkSize = 64 * 1024;
+const Geometry Geo{1u << 20, ChunkSize};
+
+struct Seen {
+    uint32_t stream;
+    uint32_t seq;
+    LSN begin;
+    LSN end;
+    std::string payload;
+};
+
+// Walks one flushed chunk with the format's own rules and returns its
+// records. Fails the test on anything but records followed by padding or
+// an unwritten tail.
+std::vector<Seen> parseChunk(const ChunkRing::Flush& f, uint32_t epoch) {
+    std::vector<Seen> out;
+    const auto* p = reinterpret_cast<const std::byte*>(f.Bytes().Data());
+    const size_t len = f.Bytes().Len();
+    EXPECT_EQ(0u, len % BlockSize);
+    EXPECT_EQ(0u, f.Base() % BlockSize);
+    size_t off = 0;
+    while (off < len) {
+        ParsedRecord rec{};
+        RecoveryStop stop{};
+        auto rc = CheckRecord(p + off, len - off, f.Base() + off, 0, rec, stop);
+        if (rc == RecordCheck::Valid) {
+            EXPECT_EQ(epoch, rec.header.Epoch);
+            out.push_back({rec.header.StreamId,
+                           rec.header.TxnSeq,
+                           f.Base() + off,
+                           f.Base() + off + rec.size,
+                           rec.payload.ToString()});
+            off += rec.size;
+        } else if (rc == RecordCheck::Padding) {
+            off += rec.size;
+        } else {
+            EXPECT_EQ(RecordCheck::Stop, rc);
+            EXPECT_EQ(RecoveryStop::Unwritten, stop) << "at " << off;
+            break;
+        }
+    }
+    return out;
+}
+
+std::unique_ptr<ChunkRing> makeRing(uint32_t numChunks = 4,
+                                    uint32_t maxInFlight = 2,
+                                    BatchWindow window = {0us, 0},
+                                    LSN base = SegmentHeaderSize) {
+    return std::make_unique<ChunkRing>(
+            Geo, numChunks, maxInFlight, window, 3, base);
+}
+
+} // namespace
+
+TEST(ChunkRingTest, AppendThenClaimAndPublish) {
+    auto ring = makeRing();
+    EXPECT_EQ(SegmentHeaderSize, ring->Durable());
+    EXPECT_FALSE(ring->TryClaim(ChunkRing::Urgency::Now));
+    EXPECT_TRUE(ring->Drained());
+
+    RecordSpan a{}, b{};
+    ASSERT_TRUE(ring->Append(1, 0, FirstFragment | LastFragment, "aaa", a));
+    ASSERT_TRUE(
+            ring->Append(2, 7, FirstFragment | LastFragment, "bbbbbbbbb", b));
+    EXPECT_EQ(SegmentHeaderSize, a.begin);
+    EXPECT_EQ(a.begin + RecordSize(3), a.end);
+    EXPECT_EQ(a.end, b.begin);
+    EXPECT_EQ(b.begin + RecordSize(9), b.end);
+    EXPECT_FALSE(ring->Drained());
+    EXPECT_EQ(SegmentHeaderSize, ring->Durable());
+
+    auto f = ring->TryClaim(ChunkRing::Urgency::Now);
+    ASSERT_TRUE(f);
+    EXPECT_EQ(1u, ring->InFlight());
+    EXPECT_EQ(SegmentHeaderSize, f->Base());
+    EXPECT_EQ(BlockSize, f->Bytes().Len());
+    auto recs = parseChunk(*f, 3);
+    ASSERT_EQ(2u, recs.size());
+    EXPECT_EQ("aaa", recs[0].payload);
+    EXPECT_EQ(2u, recs[1].stream);
+    EXPECT_EQ(7u, recs[1].seq);
+    EXPECT_EQ(b.end, recs[1].end);
+
+    EXPECT_FALSE(ring->TryClaim(ChunkRing::Urgency::Now));
+    ring->Publish(std::move(*f), Status::OK());
+    EXPECT_EQ(0u, ring->InFlight());
+    EXPECT_EQ(b.end, ring->Durable());
+    EXPECT_TRUE(ring->Drained());
+
+    SharedLogStats s;
+    ring->AddStats(s);
+    EXPECT_EQ(2u, s.NAppends);
+    EXPECT_EQ(RecordSize(3) + RecordSize(9), s.NAppendBytes);
+    EXPECT_EQ(1u, s.NForcedSeals);
+}
+
+TEST(ChunkRingTest, ExactFitCloserRotatesWithoutAForcedSeal) {
+    auto ring = makeRing();
+    const uint32_t payload = ChunkSize / 4 - RecordHeaderSize;
+    std::string body(payload, 'x');
+    RecordSpan s{};
+    for (int i = 0; i < 4; i++) {
+        ASSERT_TRUE(ring->Append(1, i, FirstFragment | LastFragment, body, s));
+    }
+    EXPECT_EQ(SegmentHeaderSize + ChunkSize, s.end);
+
+    // Sealed by the fourth writer: claimable even though the window is
+    // closed, and the next append lands at the next chunk base.
+    auto ring2 = makeRing(4, 2, {1h, 1u << 30});
+    for (int i = 0; i < 4; i++) {
+        ASSERT_TRUE(ring2->Append(1, i, FirstFragment | LastFragment, body, s));
+    }
+    auto f = ring2->TryClaim(ChunkRing::Urgency::Batched);
+    ASSERT_TRUE(f);
+    EXPECT_EQ(ChunkSize, f->Bytes().Len());
+    EXPECT_EQ(4u, parseChunk(*f, 3).size());
+
+    RecordSpan next{};
+    ASSERT_TRUE(ring2->Append(1, 4, FirstFragment | LastFragment, "y", next));
+    EXPECT_EQ(Geo.NextChunkBase(s.end), next.begin);
+    ring2->Publish(std::move(*f), Status::OK());
+    SharedLogStats st;
+    ring2->AddStats(st);
+    EXPECT_EQ(0u, st.NForcedSeals);
+}
+
+TEST(ChunkRingTest, OverflowingRecordClosesTheChunkAndStartsTheNext) {
+    auto ring = makeRing();
+    std::string big(ChunkSize / 2, 'b');
+    RecordSpan a{}, b{};
+    ASSERT_TRUE(ring->Append(1, 0, FirstFragment | LastFragment, big, a));
+    ASSERT_TRUE(ring->Append(1, 1, FirstFragment | LastFragment, big, b));
+    // b did not fit after a: the chunk closed at a.end and b starts the
+    // next chunk, so the gap between them is at most one block of padding.
+    EXPECT_EQ(Geo.NextChunkBase(a.end), b.begin);
+    auto f = ring->TryClaim(ChunkRing::Urgency::Now);
+    ASSERT_TRUE(f);
+    EXPECT_EQ(a.end - a.begin, parseChunk(*f, 3)[0].end - a.begin);
+    EXPECT_EQ(AlignUp(RecordSize(ChunkSize / 2), BlockSize), f->Bytes().Len());
+    ring->Publish(std::move(*f), Status::OK());
+    EXPECT_EQ(a.end, ring->Durable());
+}
+
+TEST(ChunkRingTest, BatchWindowHoldsBatchedClaimsNotUrgentOnes) {
+    auto ring = makeRing(4, 2, {30ms, 1000});
+    RecordSpan s{};
+    ASSERT_TRUE(ring->Append(1, 0, FirstFragment | LastFragment, "tiny", s));
+    EXPECT_FALSE(ring->TryClaim(ChunkRing::Urgency::Batched));
+
+    // Past the interval but below the byte floor: still held.
+    std::this_thread::sleep_for(40ms);
+    EXPECT_FALSE(ring->TryClaim(ChunkRing::Urgency::Batched));
+
+    // Enough bytes and past the interval: released.
+    std::string fill(2000, 'f');
+    ASSERT_TRUE(ring->Append(1, 1, FirstFragment | LastFragment, fill, s));
+    auto f = ring->TryClaim(ChunkRing::Urgency::Batched);
+    ASSERT_TRUE(f);
+    ring->Publish(std::move(*f), Status::OK());
+
+    // The byte floor expires after 8 intervals.
+    auto ring2 = makeRing(4, 2, {10ms, 1u << 30});
+    ASSERT_TRUE(ring2->Append(1, 0, FirstFragment | LastFragment, "tiny", s));
+    EXPECT_FALSE(ring2->TryClaim(ChunkRing::Urgency::Batched));
+    std::this_thread::sleep_for(100ms);
+    auto f2 = ring2->TryClaim(ChunkRing::Urgency::Batched);
+    ASSERT_TRUE(f2);
+    ring2->Publish(std::move(*f2), Status::OK());
+
+    // Urgency::Now ignores the window.
+    auto ring3 = makeRing(4, 2, {1h, 1u << 30});
+    ASSERT_TRUE(ring3->Append(1, 0, FirstFragment | LastFragment, "tiny", s));
+    EXPECT_FALSE(ring3->TryClaim(ChunkRing::Urgency::Batched));
+    auto f3 = ring3->TryClaim(ChunkRing::Urgency::Now);
+    ASSERT_TRUE(f3);
+    ring3->Publish(std::move(*f3), Status::OK());
+    EXPECT_EQ(s.end, ring3->Durable());
+}
+
+TEST(ChunkRingTest, RotationWaitsForAnInFlightSlot) {
+    auto ring = makeRing(2, 1);
+    std::string quarter(ChunkSize / 4 - RecordHeaderSize, 'q');
+    RecordSpan s{};
+    for (int i = 0; i < 4; i++) {
+        ASSERT_TRUE(
+                ring->Append(1, i, FirstFragment | LastFragment, quarter, s));
+    }
+    auto inFlight = ring->TryClaim(ChunkRing::Urgency::Now);
+    ASSERT_TRUE(inFlight);
+    EXPECT_FALSE(ring->TryClaim(ChunkRing::Urgency::Now)) << "maxInFlight";
+
+    // Filling the second chunk makes its closer rotate into the slot that
+    // is still in flight: it must block until that slot is published.
+    std::atomic<bool> done{false};
+    std::thread closer([&] {
+        RecordSpan t{};
+        for (int i = 0; i < 4; i++) {
+            ASSERT_TRUE(ring->Append(
+                    2, i, FirstFragment | LastFragment, quarter, t));
+        }
+        done.store(true);
+    });
+    std::this_thread::sleep_for(50ms);
+    EXPECT_FALSE(done.load());
+
+    ring->Publish(std::move(*inFlight), Status::OK());
+    closer.join();
+    EXPECT_TRUE(done.load());
+    SharedLogStats st;
+    ring->AddStats(st);
+    EXPECT_GE(st.NBackpressureWaits, 1u);
+
+    auto second = ring->TryClaim(ChunkRing::Urgency::Now);
+    ASSERT_TRUE(second);
+    ring->Publish(std::move(*second), Status::OK());
+    EXPECT_EQ(SegmentHeaderSize + 2 * ChunkSize, ring->Durable());
+}
+
+TEST(ChunkRingTest, FailedPublishLatchesAndFreezesDurable) {
+    auto ring = makeRing();
+    RecordSpan s{};
+    ASSERT_TRUE(ring->Append(1, 0, FirstFragment | LastFragment, "a", s));
+    auto f = ring->TryClaim(ChunkRing::Urgency::Now);
+    ASSERT_TRUE(f);
+    const LSN before = ring->Durable();
+
+    std::thread waiter([&] { ring->WaitDurableChange(before); });
+    ring->Publish(std::move(*f), Status(Status::IOError, "disk gone"));
+    waiter.join();
+
+    EXPECT_EQ(before, ring->Durable());
+    EXPECT_EQ(Status::IOError, ring->Failure().ErrorCode());
+    EXPECT_EQ("disk gone", ring->Failure().Message());
+    EXPECT_EQ(Status::IOError,
+              ring->Append(1, 1, FirstFragment | LastFragment, "b", s)
+                      .ErrorCode());
+
+    // Later successful publishes free their slots but never move Durable.
+    ring->WaitDurableChange(before);
+    EXPECT_EQ(before, ring->Durable());
+}
+
+TEST(ChunkRingTest, WaitDurableChangeWakesOnPublish) {
+    auto ring = makeRing();
+    RecordSpan s{};
+    ASSERT_TRUE(ring->Append(1, 0, FirstFragment | LastFragment, "a", s));
+    const LSN before = ring->Durable();
+    std::atomic<bool> woke{false};
+    std::thread waiter([&] {
+        ring->WaitDurableChange(before);
+        woke.store(true);
+    });
+    std::this_thread::sleep_for(20ms);
+    EXPECT_FALSE(woke.load());
+    auto f = ring->TryClaim(ChunkRing::Urgency::Now);
+    ASSERT_TRUE(f);
+    ring->Publish(std::move(*f), Status::OK());
+    waiter.join();
+    EXPECT_EQ(s.end, ring->Durable());
+    ring->WaitDurableChange(before); // already moved: returns at once
+}
+
+TEST(ChunkRingTest, ManyWritersAndOutOfOrderFlushersLoseNothing) {
+    constexpr int Writers = 16;
+    constexpr int Flushers = 4;
+    constexpr int PerWriter = 2000;
+    auto ring = makeRing(6, 3, {50us, 4096});
+
+    std::atomic<bool> stopFlushers{false};
+    std::mutex seenMutex;
+    std::vector<Seen> seen;
+    std::vector<std::pair<LSN, LSN>> chunks; // (base, end) in publish order
+    std::atomic<uint64_t> flushCount{0};
+
+    auto flusher = [&](int id) {
+        std::mt19937 rng(100 + id);
+        while (!stopFlushers.load() || !ring->Drained()) {
+            auto urgency = (rng() % 4 == 0) ? ChunkRing::Urgency::Now
+                                            : ChunkRing::Urgency::Batched;
+            auto f = ring->TryClaim(urgency);
+            if (!f) {
+                std::this_thread::yield();
+                continue;
+            }
+            auto recs = parseChunk(*f, 3);
+            std::this_thread::sleep_for(std::chrono::microseconds(rng() % 300));
+            const LSN base = f->Base();
+            const LSN end = recs.empty() ? base : recs.back().end;
+            EXPECT_FALSE(recs.empty());
+            ring->Publish(std::move(*f), Status::OK());
+            const LSN durable = ring->Durable();
+            std::lock_guard<std::mutex> lk(seenMutex);
+            // In-order publication: our chunk is durable once Publish
+            // returns, and so is everything before it.
+            EXPECT_GE(durable, end);
+            chunks.emplace_back(base, end);
+            seen.insert(seen.end(), recs.begin(), recs.end());
+            flushCount++;
+        }
+    };
+    std::vector<std::thread> threads;
+    for (int i = 0; i < Flushers; i++) {
+        threads.emplace_back(flusher, i);
+    }
+
+    std::vector<std::thread> writers;
+    std::atomic<LSN> maxEnd{0};
+    for (int w = 0; w < Writers; w++) {
+        writers.emplace_back([&, w] {
+            std::mt19937 rng(w);
+            for (int i = 0; i < PerWriter; i++) {
+                std::string payload(rng() % 3000, char('a' + w));
+                RecordSpan s{};
+                ASSERT_TRUE(ring->Append(
+                        w, i, FirstFragment | LastFragment, payload, s));
+                LSN prev = maxEnd.load();
+                while (prev < s.end &&
+                       !maxEnd.compare_exchange_weak(prev, s.end)) {
+                }
+            }
+        });
+    }
+    for (auto& t : writers) {
+        t.join();
+    }
+    stopFlushers.store(true);
+    for (auto& t : threads) {
+        t.join();
+    }
+
+    EXPECT_EQ(maxEnd.load(), ring->Durable());
+    ASSERT_EQ(size_t(Writers) * PerWriter, seen.size());
+    std::set<std::pair<uint32_t, uint32_t>> ids;
+    for (auto& r : seen) {
+        ASSERT_TRUE(ids.insert({r.stream, r.seq}).second) << "duplicate";
+        ASSERT_EQ(std::string(r.payload.size(), char('a' + r.stream)),
+                  r.payload);
+    }
+    // Chunks tile LSN space densely in publish order.
+    std::sort(chunks.begin(), chunks.end());
+    for (size_t i = 1; i < chunks.size(); i++) {
+        ASSERT_EQ(Geo.NextChunkBase(chunks[i - 1].second), chunks[i].first);
+    }
+    SharedLogStats st;
+    ring->AddStats(st);
+    EXPECT_EQ(flushCount.load(), chunks.size());
+    EXPECT_GT(st.NAppends, 0u);
+}

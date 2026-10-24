@@ -1,0 +1,173 @@
+// ChunkRing: the in-memory part of the log, from Append to Durable. Internal.
+//
+// Owns every lock-free protocol in the library and does no IO, so it is
+// tested with threads and a fake device (publish in any order).
+//
+// Chunk life cycle, one generation g at a time per slot g % numChunks:
+//
+//   Free --rotate--> Active --close--> Sealed --claim--> (in flight)
+//        <---------------------------- publish ------------------+
+//
+// Invariants:
+//  - Exactly one thread closes generation g: the one whose fetch_add on the
+//    reservation cursor first crosses capacity (or a forced seal doing the
+//    same fetch_add). The closer alone rotates g+1 in.
+//  - A slot is never reused while any writer holds a pin on it, so a writer
+//    descheduled between loading the active index and reserving can only see
+//    a generation mismatch and retry, never write into a recycled chunk.
+//  - A sealed chunk is claimed once (claim lock), written by one flusher,
+//    and published only after every earlier generation has published:
+//    Durable() advances in LSN order with no holes.
+//  - Durable() never advances after a failed publish.
+#pragma once
+
+#include "wal/shared/format.h"
+
+#include <atomic>
+#include <chrono>
+#include <cstdint>
+#include <memory>
+#include <mutex>
+#include <optional>
+
+#if defined(__x86_64__)
+#include <emmintrin.h>
+#endif
+
+namespace magma::shared_log {
+
+inline void CpuRelax() {
+#if defined(__x86_64__)
+    _mm_pause();
+#elif defined(__aarch64__)
+    asm volatile("yield" ::: "memory");
+#endif
+}
+
+struct RecordSpan {
+    LSN begin;
+    LSN end;
+};
+
+struct BatchWindow {
+    std::chrono::microseconds minInterval;
+    uint32_t minBytes;
+};
+
+class ChunkRing {
+public:
+    struct Chunk; // defined in chunk_ring.cc
+
+    // A sealed chunk claimed for writing. Move-only; must be handed back to
+    // Publish exactly once.
+    class Flush {
+    public:
+        Flush(Flush&&) noexcept;
+        Flush(const Flush&) = delete;
+        ~Flush();
+        // LSN of the first byte; BlockSize aligned.
+        LSN Base() const;
+        // The chunk's bytes, zero padded up to BlockSize. Aligned for
+        // O_DIRECT. Never crosses a segment (Geometry guarantees it).
+        Slice Bytes() const;
+
+    private:
+        friend class ChunkRing;
+        Flush(Chunk& chunk, uint64_t gen);
+        Chunk* chunk;
+        uint64_t gen;
+    };
+
+    enum class Urgency {
+        // Background flushers: respect the batch window.
+        Batched,
+        // A waiter needs durability now: seal whatever is there.
+        Now,
+    };
+
+    // base: first LSN of generation 0 (Geometry::NextChunkBase of the
+    // recovered tail). epoch: stamped into every record header.
+    ChunkRing(const Geometry& geometry,
+              uint32_t numChunks,
+              uint32_t maxInFlight,
+              BatchWindow window,
+              uint32_t epoch,
+              LSN base);
+    ~ChunkRing();
+    ChunkRing(const ChunkRing&) = delete;
+    ChunkRing& operator=(const ChunkRing&) = delete;
+
+    // Reserve, copy, publish one physical record. Wait-free unless the
+    // active chunk is full: then the unique closer rotates and the rest spin
+    // briefly on the new generation. Rotation blocks only when the next slot
+    // is still sealed or in flight (backpressure). Fails only once the ring
+    // has failed, with that error.
+    // Requires payload.Len() <= geometry.MaxFragmentPayload().
+    Status Append(uint32_t streamId,
+                  uint32_t txnSeq,
+                  uint16_t flags,
+                  Slice payload,
+                  RecordSpan& span);
+
+    // Claims the oldest generation that has data, sealing it if it is still
+    // active (subject to `urgency`). Never blocks on the claim lock: a
+    // waiter that loses the race is covered by the winner. Returns nothing
+    // when there is no data, the window says wait, or maxInFlight claims are
+    // already out. Waits (spinning) for in-progress copies into the claimed
+    // chunk to finish.
+    std::optional<Flush> TryClaim(Urgency urgency);
+
+    // Returns a claimed chunk. Waits for every earlier claim to be
+    // published, then advances Durable() to the chunk's end (or latches
+    // `writeStatus` if it failed) and frees the slot.
+    void Publish(Flush&& flush, const Status& writeStatus);
+
+    LSN Durable() const;
+    // Blocks until a publish happens after the caller observed Durable() ==
+    // seen, or returns at once if Durable() has moved or the ring failed.
+    void WaitDurableChange(LSN seen) const;
+    uint32_t InFlight() const;
+    // OK until a publish fails; then that error, forever.
+    Status Failure() const;
+    // True when nothing is sealed, in flight, or appended but unclaimed.
+    // Meaningful only once no appender is running (shutdown).
+    bool Drained() const;
+
+    void AddStats(SharedLogStats& stats) const;
+
+private:
+    Chunk& slot(uint64_t gen) const;
+    // Prepares slot g+1 and makes it active. Only the closer of g calls it.
+    void rotate(Chunk& closing);
+    bool forceSeal(Chunk& chunk);
+    bool windowOpen(const Chunk& chunk) const;
+
+    const Geometry geometry;
+    const uint32_t numChunks;
+    const uint32_t maxInFlight;
+    const BatchWindow window;
+    const uint32_t epoch;
+
+    std::unique_ptr<Chunk[]> chunks;
+    alignas(64) std::atomic<uint64_t> activeGen{0};
+
+    // Guards only the choice of the next generation to claim; the write
+    // itself runs outside it so up to maxInFlight writes overlap.
+    std::mutex claimMutex;
+    std::atomic<uint64_t> claimGen{0}; // advanced under claimMutex
+    std::atomic<uint32_t> inFlight{0};
+    alignas(64) std::atomic<uint64_t> publishGen{0};
+
+    alignas(64) std::atomic<LSN> durable{0};
+    // Bumped by every publish, success or failure, so a waiter can sleep on
+    // one word and still wake when the ring fails without Durable() moving.
+    alignas(64) std::atomic<uint64_t> publishSeq{0};
+    std::atomic<bool> failed{false};
+    mutable std::mutex failureMutex;
+    Status failure; // guarded by failureMutex; set once
+
+    struct Counters; // relaxed atomics, cache-line separated
+    std::unique_ptr<Counters> counters;
+};
+
+} // namespace magma::shared_log

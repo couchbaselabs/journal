@@ -32,6 +32,7 @@ add_library(shared_log STATIC
     util/file/file_impl_linux.cc
     util/file/file_system.cc
     util/status.cc
+    wal/shared/chunk_ring.cc
     wal/shared/crc32c.cc
     wal/shared/format.cc)
 target_include_directories(shared_log PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
@@ -51,3 +52,4 @@ shared_log_test(status_test tests/status_test.cc)
 shared_log_test(file_test tests/file_test.cc)
 shared_log_test(test_file_test tests/test_file_test.cc)
 shared_log_test(format_test wal/shared/tests/format_test.cc)
+shared_log_test(chunk_ring_test wal/shared/tests/chunk_ring_test.cc)

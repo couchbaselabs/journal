@@ -60,3 +60,13 @@ shared_log_test(scanner_test wal/shared/tests/scanner_test.cc)
 shared_log_test(maintenance_test wal/shared/tests/maintenance_test.cc)
 shared_log_test(shared_log_test wal/shared/tests/shared_log_test.cc)
 shared_log_test(replay_test wal/shared/tests/replay_test.cc)
+shared_log_test(stress_test wal/shared/tests/stress_test.cc)
+shared_log_test(crash_test wal/shared/tests/crash_test.cc)
+
+add_executable(shared_log_bench tools/shared_log_bench.cc)
+target_link_libraries(shared_log_bench PRIVATE shared_log)
+add_test(NAME bench_smoke
+    COMMAND shared_log_bench --path ${CMAKE_CURRENT_BINARY_DIR}/bench_smoke
+        --threads 4 --streams 2 --size 1024 --seconds 1 --warmup-s 0
+        --segment-mb 4 --chunk-kb 256 --nchunks 4 --flushers 2
+        --no-dio --fdatasync --no-prewrite)

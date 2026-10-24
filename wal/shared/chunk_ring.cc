@@ -44,7 +44,7 @@ struct alignas(64) ChunkRing::Chunk {
     alignas(64) std::atomic<uint64_t> gen{0};
     // Bumped by every publish of this slot, success or failure. Waiters
     // for an LSN in the chunk sleep on it.
-    alignas(64) std::atomic<uint32_t> published{0};
+    alignas(64) WakeWord published;
 
     // Written only by the closer (or the constructor) before the chunk is
     // made active; read by writers and the flusher after that. A waiter
@@ -337,10 +337,12 @@ void ChunkRing::Publish(Flush&& flush, const Status& writeStatus) {
     // Durability is published strictly in generation order, so a reader
     // never sees a hole.
     const auto t0 = Clock::now();
-    uint64_t cur = publishGen.load(std::memory_order_acquire);
-    while (cur != g) {
-        publishGen.wait(cur, std::memory_order_acquire);
-        cur = publishGen.load(std::memory_order_acquire);
+    for (;;) {
+        const uint32_t seen = publishWake.Load();
+        if (publishGen.load(std::memory_order_acquire) == g) {
+            break;
+        }
+        publishWake.Wait(seen);
     }
     bump(counters->publishWaitUsMax, counters->publishWaitUsTotal, usSince(t0));
 
@@ -356,12 +358,11 @@ void ChunkRing::Publish(Flush&& flush, const Status& writeStatus) {
     }
 
     inFlight.fetch_sub(1, std::memory_order_acq_rel);
-    c.published.fetch_add(1, std::memory_order_release);
-    c.published.notify_all();
+    c.published.Bump();
     c.state.store(Free, std::memory_order_release);
     c.state.notify_all();
     publishGen.store(g + 1, std::memory_order_release);
-    publishGen.notify_all();
+    publishWake.Bump();
 }
 
 LSN ChunkRing::Durable() const {
@@ -397,7 +398,7 @@ void ChunkRing::WaitDurable(LSN lsn) const {
             CpuRelax();
             continue;
         }
-        const uint32_t seq = c->published.load(std::memory_order_acquire);
+        const uint32_t seq = c->published.Load();
         if (durable.load(std::memory_order_acquire) >= lsn ||
             failed.load(std::memory_order_acquire)) {
             return;
@@ -406,7 +407,7 @@ void ChunkRing::WaitDurable(LSN lsn) const {
         // the claim race to a batching flusher sleeps until the window
         // expires.
         sleepers.fetch_add(1, std::memory_order_acq_rel);
-        c->published.wait(seq, std::memory_order_acquire);
+        c->published.Wait(seq);
         sleepers.fetch_sub(1, std::memory_order_acq_rel);
     }
 }

@@ -22,6 +22,7 @@
 #pragma once
 
 #include "wal/shared/format.h"
+#include "wal/shared/wake_word.h"
 
 #include <atomic>
 #include <chrono>
@@ -161,6 +162,7 @@ private:
     std::atomic<uint64_t> claimGen{0}; // advanced under claimMutex
     std::atomic<uint32_t> inFlight{0};
     alignas(64) std::atomic<uint64_t> publishGen{0};
+    WakeWord publishWake; // bumped after every publishGen advance
 
     alignas(64) std::atomic<LSN> durable{0};
     alignas(64) mutable std::atomic<uint32_t> sleepers{0}; // in WaitDurable

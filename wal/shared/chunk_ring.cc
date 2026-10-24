@@ -337,10 +337,16 @@ void ChunkRing::Publish(Flush&& flush, const Status& writeStatus) {
     // Durability is published strictly in generation order, so a reader
     // never sees a hole.
     const auto t0 = Clock::now();
-    for (;;) {
+    for (int spin = 0;; spin++) {
         const uint32_t seen = publishWake.Load();
         if (publishGen.load(std::memory_order_acquire) == g) {
             break;
+        }
+        // The earlier chunk usually publishes within microseconds; a
+        // short spin catches it without a futex sleep and wake.
+        if (spin < 128) {
+            CpuRelax();
+            continue;
         }
         publishWake.Wait(seen);
     }

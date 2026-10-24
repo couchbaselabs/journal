@@ -57,8 +57,22 @@ struct alignas(64) ChunkRing::Chunk {
 };
 
 struct ChunkRing::Counters {
-    alignas(64) std::atomic<uint64_t> nAppends{0};
-    std::atomic<uint64_t> nAppendBytes{0};
+    // Counted on every append, so striped by thread: one line shared by
+    // every appender would bounce between cores on each record.
+    struct alignas(64) AppendStripe {
+        std::atomic<uint64_t> nAppends{0};
+        std::atomic<uint64_t> nAppendBytes{0};
+    };
+    static constexpr uint32_t NumStripes = 16;
+    AppendStripe appends[NumStripes];
+
+    AppendStripe& stripe() {
+        static std::atomic<uint32_t> nextThread{0};
+        static thread_local const uint32_t mine =
+                nextThread.fetch_add(1, std::memory_order_relaxed) % NumStripes;
+        return appends[mine];
+    }
+
     alignas(64) std::atomic<uint64_t> nForcedSeals{0};
     std::atomic<uint64_t> nBackpressureWaits{0};
     std::atomic<uint64_t> nRotationSpins{0};
@@ -209,8 +223,9 @@ Status ChunkRing::Append(uint32_t streamId,
                     c.data + pos, lsn, streamId, txnSeq, flags, epoch, payload);
             const bool exactFit = pos + n == capacity;
             c.committed.fetch_add(n, std::memory_order_release);
-            counters->nAppends.fetch_add(1, std::memory_order_relaxed);
-            counters->nAppendBytes.fetch_add(n, std::memory_order_relaxed);
+            Counters::AppendStripe& k = counters->stripe();
+            k.nAppends.fetch_add(1, std::memory_order_relaxed);
+            k.nAppendBytes.fetch_add(n, std::memory_order_relaxed);
             span = {lsn, lsn + n};
             if (exactFit) {
                 // No later reservation can land inside this chunk, so this
@@ -423,8 +438,12 @@ uint32_t ChunkRing::InFlight() const {
     return inFlight.load(std::memory_order_acquire);
 }
 
+bool ChunkRing::Failed() const {
+    return failed.load(std::memory_order_acquire);
+}
+
 Status ChunkRing::Failure() const {
-    if (!failed.load(std::memory_order_acquire)) {
+    if (!Failed()) {
         return Status::OK();
     }
     std::lock_guard<std::mutex> lk(failureMutex);
@@ -447,8 +466,10 @@ bool ChunkRing::Drained() const {
 
 void ChunkRing::AddStats(SharedLogStats& s) const {
     const Counters& k = *counters;
-    s.NAppends += k.nAppends.load(std::memory_order_relaxed);
-    s.NAppendBytes += k.nAppendBytes.load(std::memory_order_relaxed);
+    for (const Counters::AppendStripe& a : k.appends) {
+        s.NAppends += a.nAppends.load(std::memory_order_relaxed);
+        s.NAppendBytes += a.nAppendBytes.load(std::memory_order_relaxed);
+    }
     s.NForcedSeals += k.nForcedSeals.load(std::memory_order_relaxed);
     s.NBackpressureWaits +=
             k.nBackpressureWaits.load(std::memory_order_relaxed);

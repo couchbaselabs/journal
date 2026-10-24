@@ -111,8 +111,8 @@ struct SharedLog::Impl {
             if (ring->Durable() >= lsn) {
                 return Status::OK();
             }
-            if (Status failure = ring->Failure(); !failure) {
-                return failure;
+            if (ring->Failed()) {
+                return ring->Failure();
             }
             if (ring->InFlight() == 0) {
                 if (flushOnce(ChunkRing::Urgency::Now)) {

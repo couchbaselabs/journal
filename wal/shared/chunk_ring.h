@@ -129,7 +129,9 @@ public:
     // While anyone sleeps here, Batched claims ignore the batch window.
     void WaitDurable(LSN lsn) const;
     uint32_t InFlight() const;
-    // OK until a publish fails; then that error, forever.
+    // OK until a publish fails; then that error, forever. Failed() is the
+    // one-load check for hot loops.
+    bool Failed() const;
     Status Failure() const;
     // True when nothing is sealed, in flight, or appended but unclaimed.
     // Meaningful only once no appender is running (shutdown).

@@ -74,7 +74,8 @@ mismatch and retry.
 `WaitDurable` leads when no flush is running: it claims the oldest chunk
 with data (`Urgency::Now` ignores the batch window), writes it, and
 publishes it once every earlier generation has published. Otherwise it
-spins briefly and then sleeps on the ring's publish sequence. Background
+sleeps on the chunk holding its LSN, so a publish wakes only the waiters
+it satisfies. Background
 flushers run the same claim path with `Urgency::Batched`, which holds a
 chunk open for `MinFlushInterval` or until `MinFlushBytes` (the byte floor
 expires after eight intervals). They spin 256 times before sleeping, so

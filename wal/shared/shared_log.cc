@@ -111,27 +111,31 @@ struct SharedLog::Impl {
     // hundreds of them hammering the claim lock starves the flushers that
     // are making progress.
     Status waitDurable(LSN lsn) {
-        uint32_t idle = 0;
+        uint32_t tries = 0;
         for (;;) {
-            LSN cur = ring->Durable();
-            if (cur >= lsn) {
+            if (ring->Durable() >= lsn) {
                 return Status::OK();
             }
             if (Status failure = ring->Failure(); !failure) {
                 return failure;
             }
-            if (ring->InFlight() == 0 && flushOnce(ChunkRing::Urgency::Now)) {
-                nLeaderFlushes.fetch_add(1, std::memory_order_relaxed);
-                idle = 0;
-                continue;
-            }
-            if (++idle < 32) {
-                CpuRelax();
-                continue;
+            if (ring->InFlight() == 0) {
+                if (flushOnce(ChunkRing::Urgency::Now)) {
+                    nLeaderFlushes.fetch_add(1, std::memory_order_relaxed);
+                    tries = 0;
+                    continue;
+                }
+                // The claim lock was lost to a flusher's poll. Retry rather
+                // than sleep: a lone writer that sleeps here waits for the
+                // flusher's next pass.
+                if (++tries < 32) {
+                    CpuRelax();
+                    continue;
+                }
             }
             nFollowerWaits.fetch_add(1, std::memory_order_relaxed);
-            ring->WaitDurableChange(cur);
-            idle = 0;
+            ring->WaitDurable(lsn);
+            tries = 0;
         }
     }
 

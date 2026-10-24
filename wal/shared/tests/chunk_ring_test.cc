@@ -246,7 +246,7 @@ TEST(ChunkRingTest, FailedPublishLatchesAndFreezesDurable) {
     ASSERT_TRUE(f);
     const LSN before = ring->Durable();
 
-    std::thread waiter([&] { ring->WaitDurableChange(before); });
+    std::thread waiter([&] { ring->WaitDurable(s.end); });
     ring->Publish(std::move(*f), Status(Status::IOError, "disk gone"));
     waiter.join();
 
@@ -258,18 +258,17 @@ TEST(ChunkRingTest, FailedPublishLatchesAndFreezesDurable) {
                       .ErrorCode());
 
     // Later successful publishes free their slots but never move Durable.
-    ring->WaitDurableChange(before);
+    ring->WaitDurable(s.end); // failed: returns at once
     EXPECT_EQ(before, ring->Durable());
 }
 
-TEST(ChunkRingTest, WaitDurableChangeWakesOnPublish) {
+TEST(ChunkRingTest, WaitDurableReturnsOncePublished) {
     auto ring = makeRing();
     RecordSpan s{};
     ASSERT_TRUE(ring->Append(1, 0, FirstFragment | LastFragment, "a", s));
-    const LSN before = ring->Durable();
     std::atomic<bool> woke{false};
     std::thread waiter([&] {
-        ring->WaitDurableChange(before);
+        ring->WaitDurable(s.end);
         woke.store(true);
     });
     std::this_thread::sleep_for(20ms);
@@ -279,7 +278,34 @@ TEST(ChunkRingTest, WaitDurableChangeWakesOnPublish) {
     ring->Publish(std::move(*f), Status::OK());
     waiter.join();
     EXPECT_EQ(s.end, ring->Durable());
-    ring->WaitDurableChange(before); // already moved: returns at once
+    ring->WaitDurable(s.end); // already durable: returns at once
+}
+
+// A waiter sleeps on the chunk holding its LSN: an earlier chunk's publish
+// does not release it, its own does.
+TEST(ChunkRingTest, WaitDurableWakesForItsOwnChunk) {
+    auto ring = makeRing(4, 3);
+    RecordSpan first{}, second{};
+    ASSERT_TRUE(ring->Append(1, 0, FirstFragment | LastFragment, "a", first));
+    auto f1 = ring->TryClaim(ChunkRing::Urgency::Now);
+    ASSERT_TRUE(f1);
+    ASSERT_TRUE(ring->Append(1, 1, FirstFragment | LastFragment, "b", second));
+    auto f2 = ring->TryClaim(ChunkRing::Urgency::Now);
+    ASSERT_TRUE(f2);
+
+    std::atomic<bool> woke{false};
+    std::thread waiter([&] {
+        ring->WaitDurable(second.end);
+        woke.store(true);
+    });
+    std::this_thread::sleep_for(20ms);
+    ring->Publish(std::move(*f1), Status::OK());
+    std::this_thread::sleep_for(20ms);
+    EXPECT_FALSE(woke.load());
+    EXPECT_EQ(first.end, ring->Durable());
+    ring->Publish(std::move(*f2), Status::OK());
+    waiter.join();
+    EXPECT_EQ(second.end, ring->Durable());
 }
 
 TEST(ChunkRingTest, ManyWritersAndOutOfOrderFlushersLoseNothing) {
@@ -419,7 +445,7 @@ TEST(ChunkRingTest, ASleepingWaiterOpensTheBatchWindow) {
     ASSERT_TRUE(ring->Append(1, 0, FirstFragment | LastFragment, "tiny", s));
     ASSERT_FALSE(ring->TryClaim(ChunkRing::Urgency::Batched));
 
-    std::thread waiter([&] { ring->WaitDurableChange(ring->Durable()); });
+    std::thread waiter([&] { ring->WaitDurable(s.end); });
     std::optional<ChunkRing::Flush> f;
     for (int i = 0; i < 5000 && !f; i++) {
         if (auto claimed = ring->TryClaim(ChunkRing::Urgency::Batched)) {

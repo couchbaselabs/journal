@@ -42,10 +42,14 @@ struct alignas(64) ChunkRing::Chunk {
     // Generation this slot serves. Stored before rotate waits for pins to
     // drain, so a writer that pins late always sees the mismatch.
     alignas(64) std::atomic<uint64_t> gen{0};
+    // Bumped by every publish of this slot, success or failure. Waiters
+    // for an LSN in the chunk sleep on it.
+    alignas(64) std::atomic<uint32_t> published{0};
 
     // Written only by the closer (or the constructor) before the chunk is
-    // made active; read by writers and the flusher after that.
-    LSN base{0};
+    // made active; read by writers and the flusher after that. A waiter
+    // reads base without a pin, so it is atomic against the next rotate.
+    std::atomic<LSN> base{0};
     uint64_t end{0};
     Clock::time_point activated;
     std::byte* data{nullptr};
@@ -75,7 +79,7 @@ ChunkRing::Flush::~Flush() {
 }
 
 LSN ChunkRing::Flush::Base() const {
-    return chunk->base;
+    return chunk->base.load(std::memory_order_relaxed);
 }
 
 Slice ChunkRing::Flush::Bytes() const {
@@ -111,7 +115,7 @@ ChunkRing::ChunkRing(const Geometry& geometry,
     }
     Chunk& first = chunks[0];
     first.gen.store(0, std::memory_order_relaxed);
-    first.base = base;
+    first.base.store(base, std::memory_order_relaxed);
     first.tail.store(0, std::memory_order_relaxed);
     first.activated = Clock::now();
     first.state.store(Active, std::memory_order_release);
@@ -146,9 +150,10 @@ void ChunkRing::rotate(Chunk& closing) {
     // A block-aligned end short of capacity gets an empty pad record, so
     // recovery can tell it from a chunk torn at that block (see
     // RecordFlags::Pad). The closer owns [end, capacity): no copy races it.
+    const LSN closingBase = closing.base.load(std::memory_order_relaxed);
     if (closing.end % BlockSize == 0 && closing.end < geometry.chunkSize) {
         EncodeRecord(closing.data + closing.end,
-                     closing.base + closing.end,
+                     closingBase + closing.end,
                      PadStreamId,
                      0,
                      Pad,
@@ -158,7 +163,8 @@ void ChunkRing::rotate(Chunk& closing) {
         closing.committed.fetch_add(RecordHeaderSize,
                                     std::memory_order_release);
     }
-    n.base = geometry.NextChunkBase(closing.base + closing.end);
+    n.base.store(geometry.NextChunkBase(closingBase + closing.end),
+                 std::memory_order_relaxed);
     n.end = 0;
     n.committed.store(0, std::memory_order_relaxed);
     n.activated = Clock::now();
@@ -197,7 +203,7 @@ Status ChunkRing::Append(uint32_t streamId,
         if (pos + n <= capacity) {
             // We own [pos, pos+n). The chunk cannot be recycled until our
             // bytes are counted in `committed`, so base is stable here.
-            const LSN lsn = c.base + pos;
+            const LSN lsn = c.base.load(std::memory_order_relaxed) + pos;
             EncodeRecord(
                     c.data + pos, lsn, streamId, txnSeq, flags, epoch, payload);
             const bool exactFit = pos + n == capacity;
@@ -345,33 +351,64 @@ void ChunkRing::Publish(Flush&& flush, const Status& writeStatus) {
             failed.store(true, std::memory_order_release);
         }
     } else if (!failed.load(std::memory_order_acquire)) {
-        durable.store(c.base + c.end, std::memory_order_release);
+        durable.store(c.base.load(std::memory_order_relaxed) + c.end,
+                      std::memory_order_release);
     }
 
+    inFlight.fetch_sub(1, std::memory_order_acq_rel);
+    c.published.fetch_add(1, std::memory_order_release);
+    c.published.notify_all();
     c.state.store(Free, std::memory_order_release);
     c.state.notify_all();
     publishGen.store(g + 1, std::memory_order_release);
     publishGen.notify_all();
-    inFlight.fetch_sub(1, std::memory_order_acq_rel);
-    publishSeq.fetch_add(1, std::memory_order_release);
-    publishSeq.notify_all();
 }
 
 LSN ChunkRing::Durable() const {
     return durable.load(std::memory_order_acquire);
 }
 
-void ChunkRing::WaitDurableChange(LSN seen) const {
-    const uint64_t seq = publishSeq.load(std::memory_order_acquire);
-    if (durable.load(std::memory_order_acquire) != seen ||
-        failed.load(std::memory_order_acquire)) {
-        return;
+const ChunkRing::Chunk* ChunkRing::holding(LSN lsn) const {
+    // Newest first. A slot seen Active or Sealed under its generation has
+    // that generation's base (rotate stores base before the state), or a
+    // later generation's, which lies past lsn, so the first base below
+    // lsn is the chunk holding it.
+    const uint64_t active = activeGen.load(std::memory_order_acquire);
+    const uint64_t oldest = publishGen.load(std::memory_order_acquire);
+    for (uint64_t g = active + 1; g-- > oldest;) {
+        const Chunk& c = slot(g);
+        if (c.gen.load(std::memory_order_acquire) != g ||
+            c.state.load(std::memory_order_acquire) == Free) {
+            continue;
+        }
+        if (c.base.load(std::memory_order_relaxed) < lsn) {
+            return &c;
+        }
     }
-    // A sleeper opens the batch window: otherwise a waiter that lost the
-    // claim race to a batching flusher sleeps until the window expires.
-    sleepers.fetch_add(1, std::memory_order_acq_rel);
-    publishSeq.wait(seq, std::memory_order_acquire);
-    sleepers.fetch_sub(1, std::memory_order_acq_rel);
+    return nullptr;
+}
+
+void ChunkRing::WaitDurable(LSN lsn) const {
+    while (durable.load(std::memory_order_acquire) < lsn &&
+           !failed.load(std::memory_order_acquire)) {
+        const Chunk* c = holding(lsn);
+        if (c == nullptr) {
+            // Published between the two loads; the next load sees it.
+            CpuRelax();
+            continue;
+        }
+        const uint32_t seq = c->published.load(std::memory_order_acquire);
+        if (durable.load(std::memory_order_acquire) >= lsn ||
+            failed.load(std::memory_order_acquire)) {
+            return;
+        }
+        // A sleeper opens the batch window: otherwise a waiter that lost
+        // the claim race to a batching flusher sleeps until the window
+        // expires.
+        sleepers.fetch_add(1, std::memory_order_acq_rel);
+        c->published.wait(seq, std::memory_order_acquire);
+        sleepers.fetch_sub(1, std::memory_order_acq_rel);
+    }
 }
 
 uint32_t ChunkRing::InFlight() const {

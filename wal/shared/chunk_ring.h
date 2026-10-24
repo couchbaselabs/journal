@@ -123,10 +123,10 @@ public:
     void Publish(Flush&& flush, const Status& writeStatus);
 
     LSN Durable() const;
-    // Blocks until a publish happens after the caller observed Durable() ==
-    // seen, or returns at once if Durable() has moved or the ring failed.
+    // Blocks until Durable() >= lsn or the ring has failed. Sleeps on the
+    // chunk holding lsn, so a publish wakes only the waiters it satisfies.
     // While anyone sleeps here, Batched claims ignore the batch window.
-    void WaitDurableChange(LSN seen) const;
+    void WaitDurable(LSN lsn) const;
     uint32_t InFlight() const;
     // OK until a publish fails; then that error, forever.
     Status Failure() const;
@@ -138,6 +138,9 @@ public:
 
 private:
     Chunk& slot(uint64_t gen) const;
+    // The unpublished chunk whose bytes include lsn - 1, or nullptr once it
+    // has published.
+    const Chunk* holding(LSN lsn) const;
     // Prepares slot g+1 and makes it active. Only the closer of g calls it.
     void rotate(Chunk& closing);
     bool forceSeal(Chunk& chunk);
@@ -160,10 +163,7 @@ private:
     alignas(64) std::atomic<uint64_t> publishGen{0};
 
     alignas(64) std::atomic<LSN> durable{0};
-    // Bumped by every publish, success or failure, so a waiter can sleep on
-    // one word and still wake when the ring fails without Durable() moving.
-    alignas(64) std::atomic<uint64_t> publishSeq{0};
-    mutable std::atomic<uint32_t> sleepers{0}; // threads in WaitDurableChange
+    alignas(64) mutable std::atomic<uint32_t> sleepers{0}; // in WaitDurable
     std::atomic<bool> failed{false};
     mutable std::mutex failureMutex;
     Status failure; // guarded by failureMutex; set once

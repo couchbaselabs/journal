@@ -351,7 +351,12 @@ TEST(ChunkRingTest, ManyWritersAndOutOfOrderFlushersLoseNothing) {
         t.join();
     }
 
-    EXPECT_EQ(maxEnd.load(), ring->Durable());
+    // A forced seal at a block-aligned end appends a Pad record.
+    const LSN padded = maxEnd.load() % BlockSize == 0
+                               ? maxEnd.load() + RecordHeaderSize
+                               : maxEnd.load();
+    EXPECT_TRUE(ring->Durable() == maxEnd.load() || ring->Durable() == padded)
+            << ring->Durable() << " vs " << maxEnd.load();
     ASSERT_EQ(size_t(Writers) * PerWriter, seen.size());
     std::set<std::pair<uint32_t, uint32_t>> ids;
     for (auto& r : seen) {

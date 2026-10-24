@@ -135,8 +135,8 @@ class LogReader;
 // One instance's view of the shared log. Created by SharedLog::OpenStream.
 // Thread-safe: any number of threads may Append to one stream.
 //
-// Destroying a Stream closes it: its id may be opened again. A closed stream
-// pins nothing; its records stay in the log until trimmed away.
+// Destroying a Stream closes it: its id may be opened again. Its records stay
+// in the log until SharedLog::Trim passes them.
 class Stream {
 public:
     ~Stream();
@@ -161,15 +161,6 @@ public:
     // log is failed for good: Durable() stops and this returns the latched
     // error instead of pretending the data is safe.
     Status WaitDurable(LSN lsn) const;
-
-    // This stream no longer needs records below keepFrom. Segments wholly
-    // below every stream's keepFrom are reclaimed on the background thread,
-    // so Start() may lag. Lowering keepFrom is ignored.
-    void Trim(LSN keepFrom);
-
-    // Bytes of log this stream pins: Durable() - max(keepFrom, Start()). A
-    // stream pins the log from 0 until its first Trim.
-    uint64_t RetainedBytes() const;
 
     // A reader over this stream's records with begin >= from, in LSN order,
     // bounded by the Durable() observed here. `from` is an End returned by
@@ -260,6 +251,17 @@ public:
     // number of streams, each record tagged with StreamId(). The rules for
     // `from` are those of Stream::NewReader.
     Status NewReader(LSN from, std::unique_ptr<LogReader>& out) const;
+
+    // The caller needs nothing below keepFrom: with many streams that is
+    // the minimum over their checkpoints. Segments wholly below
+    // min(keepFrom, Durable() - 1) are reclaimed on the maintenance thread,
+    // so Start() may lag. Lowering keepFrom is ignored. Not persisted: a
+    // restart keeps whatever segments exist until the caller trims again.
+    Status Trim(LSN keepFrom);
+
+    // Bytes the log holds for the caller: Durable() - max(keepFrom, Start()),
+    // from the highest keepFrom passed to Trim since Open.
+    uint64_t RetainedBytes() const;
 
     // Everything below this LSN is durable.
     LSN Durable() const;

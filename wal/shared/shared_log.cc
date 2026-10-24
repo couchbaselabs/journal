@@ -7,6 +7,7 @@
 #include <map>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <thread>
 #include <vector>
 
@@ -18,7 +19,6 @@ struct StreamEntry {
     explicit StreamEntry(uint32_t id) : id(id) {
     }
     const uint32_t id;
-    std::atomic<LSN> keepFrom{0};
     std::atomic<LSN> tail{0};
     std::atomic<uint32_t> txnSeq{0};
 };
@@ -36,7 +36,8 @@ struct SharedLog::Impl {
     RecoveryStop recoveryStop{RecoveryStop::EmptyLog};
 
     std::mutex streamMutex;
-    std::map<uint32_t, StreamEntry*> openStreams;
+    std::set<uint32_t> openStreams;
+    std::atomic<LSN> keepFrom{0};
 
     std::vector<std::thread> flushers;
     std::atomic<bool> stopping{false};
@@ -198,16 +199,13 @@ struct SharedLog::Impl {
                      LSN from,
                      std::unique_ptr<LogReader>& out) const;
 
-    // Reclaims whatever every open stream has released. Caller holds
-    // streamMutex. The floor stays inside the segment holding the last
-    // durable byte: segments past it may still be written into, and
-    // recovery finds the tail only in a segment that exists.
-    void reclaimLocked() {
-        LSN floor = ring->Durable() - 1;
-        for (const auto& [id, e] : openStreams) {
-            floor = std::min(floor,
-                             e->keepFrom.load(std::memory_order_acquire));
-        }
+    // Reclaims whatever the caller has released. The floor stays inside the
+    // segment holding the last durable byte: segments past it may still be
+    // written into, and recovery finds the tail only in a segment that
+    // exists.
+    void reclaim() {
+        const LSN floor = std::min(keepFrom.load(std::memory_order_acquire),
+                                   ring->Durable() - 1);
         if (geometry.SegmentOf(floor) > geometry.SegmentOf(dir->Start())) {
             dir->Reclaim(floor);
         }
@@ -475,24 +473,6 @@ Status Stream::WaitDurable(LSN lsn) const {
     return log->impl->waitDurable(lsn);
 }
 
-void Stream::Trim(LSN keepFrom) {
-    LSN prev = entry->keepFrom.load(std::memory_order_relaxed);
-    while (prev < keepFrom &&
-           !entry->keepFrom.compare_exchange_weak(
-                   prev, keepFrom, std::memory_order_acq_rel)) {
-    }
-    SharedLog::Impl& d = *log->impl;
-    std::lock_guard<std::mutex> lk(d.streamMutex);
-    d.reclaimLocked();
-}
-
-uint64_t Stream::RetainedBytes() const {
-    const LSN durable = log->Durable();
-    const LSN from = std::max(entry->keepFrom.load(std::memory_order_acquire),
-                              log->Start());
-    return durable > from ? durable - from : 0;
-}
-
 Status Stream::NewReader(LSN from, std::unique_ptr<LogReader>& out) const {
     return log->impl->newReader(log, entry->id, from, out);
 }
@@ -558,7 +538,7 @@ Status SharedLog::OpenStream(uint32_t id, std::unique_ptr<Stream>& out) {
     Impl& d = *impl;
     auto entry = std::make_unique<StreamEntry>(id);
     std::lock_guard<std::mutex> lk(d.streamMutex);
-    if (!d.openStreams.emplace(id, entry.get()).second) {
+    if (!d.openStreams.insert(id).second) {
         return Status(Status::Invalid,
                       "SharedLog: stream " + std::to_string(id) +
                               " is already open");
@@ -569,6 +549,24 @@ Status SharedLog::OpenStream(uint32_t id, std::unique_ptr<Stream>& out) {
 
 Status SharedLog::NewReader(LSN from, std::unique_ptr<LogReader>& out) const {
     return impl->newReader(shared_from_this(), std::nullopt, from, out);
+}
+
+Status SharedLog::Trim(LSN keepFrom) {
+    Impl& d = *impl;
+    LSN prev = d.keepFrom.load(std::memory_order_relaxed);
+    while (prev < keepFrom &&
+           !d.keepFrom.compare_exchange_weak(
+                   prev, keepFrom, std::memory_order_acq_rel)) {
+    }
+    d.reclaim();
+    return Status::OK();
+}
+
+uint64_t SharedLog::RetainedBytes() const {
+    const LSN durable = Durable();
+    const LSN from =
+            std::max(impl->keepFrom.load(std::memory_order_acquire), Start());
+    return durable > from ? durable - from : 0;
 }
 
 LSN SharedLog::Durable() const {

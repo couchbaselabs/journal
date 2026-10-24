@@ -44,8 +44,8 @@ struct Args {
     bool fdatasync = false;
     bool prewrite = true;
     bool keep = false;
-    // Each stream trims to its tail minus this window every 50 ms, so
-    // reclaimed segments are recycled. 0 disables trimming.
+    // The log trims to its tail minus this window every 50 ms, so reclaimed
+    // segments are recycled. 0 disables trimming.
     uint64_t trimLagMB = 0;
 };
 
@@ -222,17 +222,12 @@ int main(int argc, char** argv) {
         trimmer = std::thread([&] {
             const LSN lag = a.trimLagMB << 20;
             while (!stop.load(std::memory_order_relaxed)) {
-                // Against the log's tail, not each stream's own: a stream
-                // with fewer writers than streams has no tail of its own
-                // and would otherwise pin every segment.
                 LSN tail = 0;
                 for (auto& st : streams) {
                     tail = std::max(tail, st->Tail());
                 }
                 if (tail > lag) {
-                    for (auto& st : streams) {
-                        st->Trim(tail - lag);
-                    }
+                    (void)log->Trim(tail - lag);
                 }
                 std::this_thread::sleep_for(std::chrono::milliseconds(50));
             }

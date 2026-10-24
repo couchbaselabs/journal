@@ -40,8 +40,8 @@ log->NotifyDurable(end, [=](Status s) {        // or ack without a thread
     reply(s);
 });
 
-stream->Trim(oldestNeededLsn);                 // reclaim happens off-thread
-uint64_t live = stream->RetainedBytes();       // drives magma's MaxWALSize
+log->Trim(oldestNeededLsn);                    // reclaim happens off-thread
+uint64_t live = log->RetainedBytes();          // drives magma's MaxWALSize
 ```
 
 An `LSN` is a byte position: `segmentId * SegmentSize + offset`. It never
@@ -53,7 +53,7 @@ fragments anything larger than a chunk.
 
 | Module | Owns |
 |---|---|
-| `SharedLog`, `Stream`, `LogReader` (`shared_log.cc`) | The open-stream table (id, keepFrom, tail), fragmentation and reassembly, the leader/follower group-commit loop, the flusher threads, Open ordering |
+| `SharedLog`, `Stream`, `LogReader` (`shared_log.cc`) | The open-stream table (id, tail), the trim point, fragmentation and reassembly, the leader/follower group-commit loop, the flusher threads, Open ordering |
 | `ChunkRing` | Chunk states, generation pins, closer election, backpressure, the batch window, the claim lock, in-order publication, the failure latch, `Durable()` |
 | `LogDirectory`, `Scanner` | File names, segment headers and epoch stamping, prewrite, the recycle pool, DSync against FDataSync, reclaim order, the maintenance thread, the record cursor with its stop rules |
 | `format.h` | Byte layout and `Geometry`, the one placement rule both writer and reader use |
@@ -154,12 +154,15 @@ write.
 
 ## Retention
 
-Each open stream pins the log from its `keepFrom`: 0 until its first
-`Trim`, then the highest value passed. A closed stream pins nothing. The log
-reclaims every segment wholly below the minimum over open streams (clamped
-to `Durable() - 1`) on the maintenance thread. Reclaimed files are parked as
-`recycle-<n>.wal` up to `MaxRecycledSegments` and reused, which keeps their
-extents written and each sync cheap.
+`SharedLog::Trim(keepFrom)` is the caller's promise that it needs nothing
+below `keepFrom`. With many streams that is the minimum over their
+checkpoints, which only the caller can compute. The log reclaims every
+segment wholly below `min(keepFrom, Durable() - 1)` on the maintenance
+thread, so `Start()` may lag the call. The highest `keepFrom` wins and
+lowering it is ignored. It is not persisted: after a restart every segment
+that exists is kept until the caller trims again. Reclaimed files are parked
+as `recycle-<n>.wal` up to `MaxRecycledSegments` and reused, which keeps
+their extents written and each sync cheap.
 
 ## Reading
 
@@ -187,5 +190,5 @@ log-wide sync, logging. QLS seams: no stream cap, control records are
 payload the caller frames, LSNs are physical addresses, readers are
 bounded by `Durable()`, one scan replays every stream
 (`SharedLog::NewReader`), durability is acknowledged without a thread per
-request (`NotifyDurable`), an archiver is a stream that never appends and
-trims to its archived end.
+request (`NotifyDurable`), an archiver is a reader that trims the log to its
+archived end.

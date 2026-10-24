@@ -434,50 +434,52 @@ TEST_F(ReplayTest, StreamsReopenInAnotherOrderKeepTheirRecords) {
               payloads(readAll(*a, log->Start())));
 }
 
-TEST_F(ReplayTest, TrimReclaimsBelowEveryStreamsKeepFrom) {
+TEST_F(ReplayTest, TrimReclaimsOnlySegmentsWhollyBelowTheLsn) {
     auto log = open();
     auto a = stream(*log, 0);
-    auto b = stream(*log, 1);
-    append(*b, "b pins segment 0");
-    const auto ends = fillPastSegment(*a, 3);
+    fillPastSegment(*a, 3);
     const LSN durable = log->Durable();
-    EXPECT_EQ(durable - SegmentHeaderSize, a->RetainedBytes());
+    const auto firstRecord = [&](uint64_t id) {
+        return geometry().SegmentStart(id) + SegmentHeaderSize;
+    };
+    EXPECT_EQ(durable - SegmentHeaderSize, log->RetainedBytes());
 
-    LSN mid = 0;
-    for (LSN e : ends) {
-        if (geometry().SegmentOf(e) == 1) {
-            mid = e;
-            break;
-        }
-    }
-    ASSERT_NE(0u, mid);
-    a->Trim(mid);
-    std::this_thread::sleep_for(50ms);
-    EXPECT_EQ(SegmentHeaderSize, log->Start()) << "b still pins";
-    EXPECT_EQ(durable - mid, a->RetainedBytes());
+    // One byte short of segment 2: segment 1 still holds LSNs below it.
+    ASSERT_TRUE(log->Trim(geometry().SegmentStart(2) - 1));
+    ASSERT_TRUE(waitFor([&] { return log->Start() == firstRecord(1); }));
+    EXPECT_FALSE(exists(segmentPath(0)));
+    EXPECT_TRUE(exists(segmentPath(1)));
+    EXPECT_EQ(1u, log->GetStats().NSegmentsReclaimed);
+    EXPECT_EQ(durable - geometry().SegmentStart(2) + 1, log->RetainedBytes());
 
     // Lowering keepFrom is ignored.
-    a->Trim(mid - 8);
-    EXPECT_EQ(durable - mid, a->RetainedBytes());
+    ASSERT_TRUE(log->Trim(0));
+    EXPECT_EQ(durable - geometry().SegmentStart(2) + 1, log->RetainedBytes());
 
-    b->Trim(durable);
-    ASSERT_TRUE(waitFor([&] { return log->Start() > SegmentHeaderSize; }));
-    EXPECT_EQ(geometry().SegmentStart(1) + SegmentHeaderSize, log->Start());
-    EXPECT_EQ(durable - mid, a->RetainedBytes());
-    EXPECT_EQ(0u, b->RetainedBytes());
-    EXPECT_EQ(1u, log->GetStats().NSegmentsReclaimed);
+    // At the boundary segment 1 is wholly below.
+    ASSERT_TRUE(log->Trim(geometry().SegmentStart(2)));
+    ASSERT_TRUE(waitFor([&] { return log->Start() == firstRecord(2); }));
+    EXPECT_FALSE(exists(segmentPath(1)));
+    EXPECT_TRUE(exists(segmentPath(2)));
+    EXPECT_EQ(2u, log->GetStats().NSegmentsReclaimed);
 
+    // A reader from before Start finds its records gone; from Start it
+    // reads what is left.
     Status st;
-    readAll(*b, SegmentHeaderSize, &st);
-    EXPECT_EQ(Status::NotFound, st.ErrorCode()) << "reclaimed";
+    readLog(*log, SegmentHeaderSize, &st);
+    EXPECT_EQ(Status::NotFound, st.ErrorCode());
+    readLog(*log, firstRecord(1), &st);
+    EXPECT_EQ(Status::NotFound, st.ErrorCode());
+    auto left = readLog(*log, log->Start(), &st);
+    EXPECT_TRUE(st) << st.String();
+    ASSERT_FALSE(left.empty());
+    EXPECT_GE(left.front().begin, log->Start());
 
-    a->Trim(a->Tail());
-    ASSERT_TRUE(waitFor([&] {
-        return geometry().SegmentOf(log->Start()) ==
-               geometry().SegmentOf(durable);
-    }));
-    EXPECT_EQ(0u, a->RetainedBytes());
+    // Past Durable() the floor stays in the segment of the last durable byte.
+    ASSERT_TRUE(log->Trim(~0ull >> 1));
+    ASSERT_TRUE(waitFor([&] { return log->Start() == firstRecord(3); }));
     EXPECT_EQ(3u, log->GetStats().NSegmentsReclaimed);
+    EXPECT_EQ(0u, log->RetainedBytes()) << "nothing the caller still needs";
 }
 
 TEST_F(ReplayTest, EverythingAcknowledgedSurvivesARestart) {

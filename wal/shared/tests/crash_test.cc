@@ -31,7 +31,9 @@ constexpr uint64_t NoSeq = ~0ull;
 // What the child acknowledged before dying, shared through mmap.
 struct Shared {
     std::atomic<uint64_t> acked[Streams];
-    std::atomic<uint64_t> trimmedTo[Streams]; // seq whose End was trimmed to
+    // Seq whose End the stream declared it no longer needs. The log trims
+    // to the lowest such End over all streams.
+    std::atomic<uint64_t> trimmedTo[Streams];
     std::atomic<uint64_t> appended[Streams];
     std::atomic<int> childError;
 };
@@ -115,32 +117,25 @@ std::string describeGap(const SharedLogConfig& config,
     return out;
 }
 
-// Highest seq already in the log for this stream, or NoSeq. Another
-// stream's trim can reclaim a segment under the reader, which reports
-// NotFound; the read then starts over from the new Start().
-bool lastSeq(SharedLog& log, Stream& s, uint64_t& last) {
-    for (int attempt = 0; attempt < 50; attempt++) {
-        last = NoSeq;
-        std::unique_ptr<LogReader> r;
-        Status st = s.NewReader(log.Start(), r);
-        if (st) {
-            for (; r->Valid(); r->Next()) {
-                int stream = 0;
-                uint64_t seq = 0;
-                if (parsePayload(r->Payload(), stream, seq)) {
-                    last = seq;
-                }
-            }
-            st = r->GetStatus();
-        }
-        if (st) {
-            return true;
-        }
-        if (st.ErrorCode() != Status::NotFound) {
-            return false;
+// Highest seq per stream already in the log, NoSeq where a stream has
+// none. Runs before any writer, so no trim can reclaim under the reader.
+bool lastSeqs(SharedLog& log, uint64_t (&last)[Streams]) {
+    for (auto& l : last) {
+        l = NoSeq;
+    }
+    std::unique_ptr<LogReader> r;
+    if (!log.NewReader(log.Start(), r)) {
+        return false;
+    }
+    for (; r->Valid(); r->Next()) {
+        int stream = 0;
+        uint64_t seq = 0;
+        if (parsePayload(r->Payload(), stream, seq) && stream >= 0 &&
+            stream < Streams) {
+            last[stream] = seq;
         }
     }
-    return false;
+    return bool(r->GetStatus());
 }
 
 void childMain(const SharedLogConfig& config, Shared& shared, unsigned seed) {
@@ -149,6 +144,14 @@ void childMain(const SharedLogConfig& config, Shared& shared, unsigned seed) {
         shared.childError = 1;
         _exit(0);
     }
+    uint64_t last[Streams];
+    if (!lastSeqs(*log, last)) {
+        shared.childError = 5;
+        _exit(0);
+    }
+    // End of the last record each stream declared it no longer needs; 0
+    // until it does, which holds the log back for everyone.
+    std::atomic<LSN> keepFrom[Streams] = {};
     std::vector<std::thread> writers;
     for (int i = 0; i < Streams; i++) {
         writers.emplace_back([&, i] {
@@ -158,15 +161,10 @@ void childMain(const SharedLogConfig& config, Shared& shared, unsigned seed) {
                 shared.childError = 2;
                 return;
             }
-            uint64_t last = NoSeq;
-            if (!lastSeq(*log, *s, last)) {
-                shared.childError = 5;
-                return;
-            }
             // A stream whose records were all trimmed away continues past
             // its trim point, so seqs stay unique across lives.
             const uint64_t trimmed = shared.trimmedTo[i].load();
-            uint64_t seq = last != NoSeq      ? last + 1
+            uint64_t seq = last[i] != NoSeq   ? last[i] + 1
                            : trimmed != NoSeq ? trimmed + 1
                                               : 0;
             for (;;) {
@@ -188,7 +186,12 @@ void childMain(const SharedLogConfig& config, Shared& shared, unsigned seed) {
                     shared.acked[i] = seq;
                     if (rng() % 50 == 0) {
                         shared.trimmedTo[i] = seq;
-                        s->Trim(end);
+                        keepFrom[i] = end;
+                        LSN low = keepFrom[0];
+                        for (auto& k : keepFrom) {
+                            low = std::min(low, k.load());
+                        }
+                        (void)log->Trim(low);
                     }
                 }
                 seq++;
@@ -251,28 +254,27 @@ TEST_F(CrashTest, EveryAcknowledgedRecordSurvivesARandomCrash) {
         std::shared_ptr<SharedLog> log;
         Status s = SharedLog::Open(config, log);
         ASSERT_TRUE(s) << s.String() << " iteration " << iter;
+        std::vector<Seen> perStream[Streams];
+        std::unique_ptr<LogReader> r;
+        ASSERT_TRUE(log->NewReader(log->Start(), r));
+        for (; r->Valid(); r->Next()) {
+            int stream = -1;
+            uint64_t seq = 0;
+            ASSERT_TRUE(parsePayload(r->Payload(), stream, seq))
+                    << "iteration " << iter << " at " << r->Begin();
+            ASSERT_EQ(uint32_t(stream), r->StreamId());
+            ASSERT_LT(r->StreamId(), uint32_t(Streams));
+            ASSERT_LT(r->Begin(), r->End());
+            perStream[stream].push_back(
+                    {seq, r->Begin(), r->End(), r->Payload().Len()});
+        }
+        ASSERT_TRUE(r->GetStatus()) << r->GetStatus().String();
         for (int i = 0; i < Streams; i++) {
-            std::unique_ptr<Stream> st;
-            ASSERT_TRUE(log->OpenStream(i, st));
-            std::unique_ptr<LogReader> r;
-            ASSERT_TRUE(st->NewReader(log->Start(), r));
-            std::vector<Seen> seen;
-            for (; r->Valid(); r->Next()) {
-                int stream = -1;
-                uint64_t seq = 0;
-                ASSERT_TRUE(parsePayload(r->Payload(), stream, seq))
-                        << "iteration " << iter << " stream " << i << " at "
-                        << r->Begin();
-                ASSERT_EQ(i, stream);
-                ASSERT_LT(r->Begin(), r->End());
-                seen.push_back({seq, r->Begin(), r->End(), r->Payload().Len()});
-            }
-            ASSERT_TRUE(r->GetStatus()) << r->GetStatus().String();
+            const std::vector<Seen>& seen = perStream[i];
             for (size_t k = 1; k < seen.size(); k++) {
                 ASSERT_GE(seen[k].begin, seen[k - 1].end);
                 if (seen[k].seq != seen[k - 1].seq + 1) {
                     r.reset();
-                    st.reset();
                     log.reset();
                     FAIL() << "gap after " << seen[k - 1].seq << " got "
                            << seen[k].seq << " iteration " << iter << " stream "

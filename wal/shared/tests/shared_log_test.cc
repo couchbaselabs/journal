@@ -278,7 +278,7 @@ TEST_F(SharedLogTest, ReclaimKeepsTheSegmentHoldingTheLastDurableByte) {
         ASSERT_TRUE(a->WaitDurable(end));
         ASSERT_EQ(segmentEnd, log->Durable());
 
-        a->Trim(a->Tail());
+        ASSERT_TRUE(log->Trim(a->Tail()));
         EXPECT_FALSE(waitFor([&] { return !exists(segmentPath(0)); },
                              std::chrono::milliseconds(500)));
         setWrite(ErrInjectionOps::TestWrite);

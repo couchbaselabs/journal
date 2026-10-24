@@ -142,11 +142,8 @@ TEST_F(StressTest, SixtyFourWritersEightStreamsReplayAndVerify) {
         std::unique_ptr<Stream> s;
         ASSERT_TRUE(log->OpenStream(i, s));
         verify(*log, *s, perStream[i]);
-        streams.push_back(std::move(s));
     }
-    for (auto& s : streams) {
-        s->Trim(log->Durable());
-    }
+    ASSERT_TRUE(log->Trim(log->Durable()));
     for (int i = 0; i < 5000 && log->Start() == SegmentHeaderSize; i++) {
         std::this_thread::sleep_for(1ms);
     }

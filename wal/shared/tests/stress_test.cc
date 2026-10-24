@@ -60,7 +60,7 @@ protected:
         for (auto& a : acked) {
             byEnd[a.end] = a;
         }
-        std::unique_ptr<StreamReader> r;
+        std::unique_ptr<LogReader> r;
         ASSERT_TRUE(s.NewReader(log.Start(), r));
         size_t n = 0;
         LSN prev = 0;

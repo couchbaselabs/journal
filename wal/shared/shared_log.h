@@ -130,7 +130,7 @@ struct StreamEntry;
 }
 
 class SharedLog;
-class StreamReader;
+class LogReader;
 
 // One instance's view of the shared log. Created by SharedLog::OpenStream.
 // Thread-safe: any number of threads may Append to one stream.
@@ -174,7 +174,7 @@ public:
     // Append or a reader, or Start(). NotFound when from < Start(): those
     // records were reclaimed. Invalid when from is not a record boundary
     // or is past Durable().
-    Status NewReader(LSN from, std::unique_ptr<StreamReader>& out) const;
+    Status NewReader(LSN from, std::unique_ptr<LogReader>& out) const;
 
 private:
     friend class SharedLog;
@@ -186,14 +186,16 @@ private:
     shared_log::StreamEntry& entry;
 };
 
-// Pull cursor over one stream's logical records, fragments reassembled.
+// Pull cursor over logical records, fragments reassembled: one stream's
+// (Stream::NewReader) or every stream's (SharedLog::NewReader). Records
+// come in LSN order of their End(), where a fragmented record completes.
 // Read-only: it never changes log state, and it is safe while other threads
 // append. Holds the log alive.
-class StreamReader {
+class LogReader {
 public:
-    ~StreamReader();
-    StreamReader(const StreamReader&) = delete;
-    StreamReader& operator=(const StreamReader&) = delete;
+    ~LogReader();
+    LogReader(const LogReader&) = delete;
+    LogReader& operator=(const LogReader&) = delete;
 
     bool Valid() const;
     void Next();
@@ -203,6 +205,8 @@ public:
     LSN End() const;
     // Valid until Next().
     Slice Payload() const;
+    // The stream the record belongs to. Valid until Next().
+    std::string_view StreamName() const;
 
     // Once !Valid(): OK when the bound was reached. Otherwise an IO error,
     // NotFound when the records were reclaimed while reading, or Corruption
@@ -210,9 +214,9 @@ public:
     Status GetStatus() const;
 
 private:
-    friend class Stream;
+    friend class SharedLog;
     struct Impl;
-    explicit StreamReader(std::unique_ptr<Impl> impl);
+    explicit LogReader(std::unique_ptr<Impl> impl);
     std::unique_ptr<Impl> impl;
 };
 
@@ -240,6 +244,14 @@ public:
     // name is unknown (dropping twice is harmless).
     Status DropStream(std::string_view name);
 
+    // A reader over every registered stream's records with begin >= from,
+    // in LSN order, bounded by the Durable() observed here: one scan
+    // recovers any number of streams. Records of streams dropped, or not
+    // registered when the reader was made, are skipped. A stream whose own
+    // start point is past `from` is the caller's to filter on Begin().
+    // The rules for `from` are those of Stream::NewReader.
+    Status NewReader(LSN from, std::unique_ptr<LogReader>& out) const;
+
     // Everything below this LSN is durable.
     LSN Durable() const;
     // Oldest LSN still on disk.
@@ -249,7 +261,6 @@ public:
 
 private:
     friend class Stream;
-    friend class StreamReader;
     struct Impl;
     explicit SharedLog(std::unique_ptr<Impl> impl);
     std::unique_ptr<Impl> impl;

@@ -2,7 +2,7 @@
 //
 // Owns the segment files (create, prewrite, recycle, reclaim), the manifest,
 // the background maintenance thread, and the record scanner used both by
-// recovery and by StreamReader. All file IO goes through
+// recovery and by LogReader. All file IO goes through
 // SharedLogConfig::FS.
 //
 // Directory contents:

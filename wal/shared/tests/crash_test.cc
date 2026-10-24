@@ -125,7 +125,7 @@ std::string describeGap(const SharedLogConfig& config,
 bool lastSeq(SharedLog& log, Stream& s, uint64_t& last) {
     for (int attempt = 0; attempt < 50; attempt++) {
         last = NoSeq;
-        std::unique_ptr<StreamReader> r;
+        std::unique_ptr<LogReader> r;
         Status st = s.NewReader(log.Start(), r);
         if (st) {
             for (; r->Valid(); r->Next()) {
@@ -258,7 +258,7 @@ TEST_F(CrashTest, EveryAcknowledgedRecordSurvivesARandomCrash) {
         for (int i = 0; i < Streams; i++) {
             std::unique_ptr<Stream> st;
             ASSERT_TRUE(log->OpenStream(streamName(i), st));
-            std::unique_ptr<StreamReader> r;
+            std::unique_ptr<LogReader> r;
             ASSERT_TRUE(st->NewReader(log->Start(), r));
             std::vector<Seen> seen;
             for (; r->Valid(); r->Next()) {

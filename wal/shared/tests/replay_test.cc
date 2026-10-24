@@ -2,6 +2,8 @@
 #include "wal/shared/shared_log.h"
 #include "wal/shared/tests/test_util.h"
 
+#include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <map>
 #include <thread>
@@ -18,6 +20,7 @@ protected:
         LSN begin;
         LSN end;
         std::string payload;
+        std::string stream;
     };
 
     std::shared_ptr<SharedLog> open() {
@@ -40,15 +43,16 @@ protected:
         }
         return end;
     }
-    std::vector<Rec> readAll(const Stream& s,
-                             LSN from,
-                             Status* status = nullptr) {
+    std::vector<Rec> collect(Status st,
+                             std::unique_ptr<LogReader>& r,
+                             Status* status) {
         std::vector<Rec> out;
-        std::unique_ptr<StreamReader> r;
-        Status st = s.NewReader(from, r);
         if (st) {
             for (; r->Valid(); r->Next()) {
-                out.push_back({r->Begin(), r->End(), r->Payload().ToString()});
+                out.push_back({r->Begin(),
+                               r->End(),
+                               r->Payload().ToString(),
+                               std::string(r->StreamName())});
             }
             st = r->GetStatus();
         }
@@ -59,10 +63,32 @@ protected:
         }
         return out;
     }
+    std::vector<Rec> readAll(const Stream& s,
+                             LSN from,
+                             Status* status = nullptr) {
+        std::unique_ptr<LogReader> r;
+        return collect(s.NewReader(from, r), r, status);
+    }
+    std::vector<Rec> readLog(const SharedLog& log,
+                             LSN from,
+                             Status* status = nullptr) {
+        std::unique_ptr<LogReader> r;
+        return collect(log.NewReader(from, r), r, status);
+    }
     std::vector<std::string> payloads(const std::vector<Rec>& recs) {
         std::vector<std::string> out;
         for (auto& r : recs) {
             out.push_back(r.payload);
+        }
+        return out;
+    }
+    // Everything but the payload bytes, so a mismatch stays readable.
+    std::vector<std::string> summary(const std::vector<Rec>& recs) {
+        std::vector<std::string> out;
+        for (auto& r : recs) {
+            out.push_back(r.stream + " " + std::to_string(r.begin) + ".." +
+                          std::to_string(r.end) + " " +
+                          std::to_string(r.payload.size()));
         }
         return out;
     }
@@ -111,6 +137,7 @@ TEST_F(ReplayTest, ReaderYieldsOnlyItsStreamInOrder) {
     EXPECT_EQ(payloads(wantB), payloads(gotB));
     ASSERT_EQ(wantA.size(), gotA.size());
     for (size_t i = 0; i < gotA.size(); i++) {
+        EXPECT_EQ("a", gotA[i].stream);
         EXPECT_EQ(wantA[i].end, gotA[i].end);
         EXPECT_EQ(gotA[i].end - RecordSize(gotA[i].payload.size()),
                   gotA[i].begin);
@@ -182,7 +209,7 @@ TEST_F(ReplayTest, ReaderIsBoundedByDurableAtCreationAndIsReadOnly) {
     LSN two = append(*s, "two");
     auto before = log->GetStats();
 
-    std::unique_ptr<StreamReader> r;
+    std::unique_ptr<LogReader> r;
     ASSERT_TRUE(s->NewReader(log->Start(), r));
     append(*s, "three");
     std::vector<std::string> seen;
@@ -211,6 +238,182 @@ TEST_F(ReplayTest, ReaderRejectsBadStartPoints) {
     EXPECT_EQ(Status::Invalid, st.ErrorCode()) << "not a record boundary";
     readAll(*s, log->Durable() + BlockSize, &st);
     EXPECT_EQ(Status::Invalid, st.ErrorCode()) << "past durable";
+
+    readLog(*log, log->Start() - 8, &st);
+    EXPECT_EQ(Status::NotFound, st.ErrorCode());
+    readLog(*log, end + 8, &st);
+    EXPECT_EQ(Status::Invalid, st.ErrorCode()) << "not a record boundary";
+    readLog(*log, log->Durable() + BlockSize, &st);
+    EXPECT_EQ(Status::Invalid, st.ErrorCode()) << "past durable";
+}
+
+TEST_F(ReplayTest, LogReaderYieldsEveryStreamInLsnOrder) {
+    auto log = open();
+    auto a = stream(*log, "a");
+    auto b = stream(*log, "b");
+    auto c = stream(*log, "c");
+    // Every payload starts with its stream's letter, so a record's name can
+    // be checked against its bytes.
+    const std::string bigA(geometry().MaxFragmentPayload() * 2 + 7, 'A');
+    const std::string bigB(geometry().MaxFragmentPayload() * 3, 'B');
+    std::thread ta([&] {
+        for (int i = 0; i < 10; i++) {
+            append(*a, i % 2 ? bigA : "a" + std::to_string(i), false);
+        }
+    });
+    std::thread tb([&] {
+        for (int i = 0; i < 10; i++) {
+            append(*b, i % 2 ? bigB : "b" + std::to_string(i), false);
+        }
+    });
+    for (int i = 0; i < 30; i++) {
+        append(*c, "c" + std::to_string(i), false);
+    }
+    ta.join();
+    tb.join();
+    for (Stream* s : {a.get(), b.get(), c.get()}) {
+        ASSERT_TRUE(s->WaitDurable(s->Tail()));
+    }
+
+    std::vector<Rec> want;
+    for (Stream* s : {a.get(), b.get(), c.get()}) {
+        auto recs = readAll(*s, log->Start());
+        want.insert(want.end(), recs.begin(), recs.end());
+    }
+    std::sort(want.begin(), want.end(), [](const Rec& x, const Rec& y) {
+        return x.end < y.end;
+    });
+    ASSERT_EQ(50u, want.size());
+
+    auto all = readLog(*log, log->Start());
+    EXPECT_EQ(summary(want), summary(all));
+    ASSERT_EQ(want.size(), all.size());
+    for (size_t i = 0; i < all.size(); i++) {
+        EXPECT_TRUE(want[i].payload == all[i].payload) << "record " << i;
+        EXPECT_EQ(std::string(1, char(tolower(all[i].payload[0]))),
+                  all[i].stream)
+                << "record " << i;
+        if (i > 0) {
+            EXPECT_GT(all[i].end, all[i - 1].end);
+        }
+    }
+
+    // From the end of a record: every record that begins at or after it. A
+    // fragmented record straddling that point is left out, as for a stream.
+    const LSN from = all[20].end;
+    std::vector<Rec> after;
+    for (auto& r : all) {
+        if (r.begin >= from) {
+            after.push_back(r);
+        }
+    }
+    EXPECT_EQ(summary(after), summary(readLog(*log, from)));
+}
+
+TEST_F(ReplayTest, LogReaderReassemblesFragmentsInterleavedAcrossStreams) {
+    {
+        auto log = open();
+        auto a = stream(*log, "a");
+        auto b = stream(*log, "b");
+    }
+    // Plant a chunk where the two streams' fragments alternate and both
+    // records carry TxnSeq 0: a b b a.
+    LogDirectory::Recovery rec;
+    std::unique_ptr<LogDirectory> d;
+    ASSERT_TRUE(LogDirectory::Open(config, d, rec));
+    const LSN base = d->Start();
+    std::string image;
+    std::vector<LSN> at;
+    auto plant = [&](uint32_t id, const std::string& payload, uint16_t flags) {
+        at.push_back(base + image.size());
+        image += encodeRecord(
+                at.back(), id, 0, payload, rec.manifest.epoch, flags);
+    };
+    plant(0, "a-first ", FirstFragment);
+    plant(1, "b-first ", FirstFragment);
+    plant(1, "b-last", LastFragment);
+    plant(0, "a-last", LastFragment);
+    const LSN end = base + image.size();
+    image.resize(BlockSize, '\0');
+    ASSERT_TRUE(d->Write(base, image));
+    d.reset();
+
+    auto log = open();
+    auto all = readLog(*log, log->Start());
+    ASSERT_EQ(2u, all.size());
+    EXPECT_EQ("b", all[0].stream);
+    EXPECT_EQ("b-first b-last", all[0].payload);
+    EXPECT_EQ(at[1], all[0].begin);
+    EXPECT_EQ(at[3], all[0].end);
+    EXPECT_EQ("a", all[1].stream);
+    EXPECT_EQ("a-first a-last", all[1].payload);
+    EXPECT_EQ(at[0], all[1].begin);
+    EXPECT_EQ(end, all[1].end);
+
+    auto a = stream(*log, "a");
+    auto b = stream(*log, "b");
+    EXPECT_EQ((std::vector<std::string>{"a-first a-last"}),
+              payloads(readAll(*a, log->Start())));
+    EXPECT_EQ((std::vector<std::string>{"b-first b-last"}),
+              payloads(readAll(*b, log->Start())));
+}
+
+TEST_F(ReplayTest, LogReaderSkipsDroppedStreamsAcrossARestart) {
+    {
+        auto log = open();
+        auto a = stream(*log, "a");
+        auto b = stream(*log, "b");
+        append(*a, "a0", false);
+        append(*b, "b0", false);
+        append(*a, "a1", false);
+        append(*b, "b1");
+    }
+    auto log = open();
+    EXPECT_EQ((std::vector<std::string>{"a0", "b0", "a1", "b1"}),
+              payloads(readLog(*log, log->Start())));
+
+    ASSERT_TRUE(log->DropStream("b"));
+    auto all = readLog(*log, log->Start());
+    EXPECT_EQ((std::vector<std::string>{"a0", "a1"}), payloads(all));
+    for (auto& r : all) {
+        EXPECT_EQ("a", r.stream);
+    }
+
+    // The name's next owner has a fresh id: the old records stay hidden.
+    auto b = stream(*log, "b");
+    append(*b, "b again");
+    all = readLog(*log, log->Start());
+    EXPECT_EQ((std::vector<std::string>{"a0", "a1", "b again"}), payloads(all));
+    EXPECT_EQ("b", all[2].stream);
+    EXPECT_EQ((std::vector<std::string>{"b again"}),
+              payloads(readLog(*log, all[1].end)));
+}
+
+TEST_F(ReplayTest, LogReaderIsBoundedByDurableAtCreationAndIsReadOnly) {
+    auto log = open();
+    auto a = stream(*log, "a");
+    auto b = stream(*log, "b");
+    append(*a, "one");
+    LSN two = append(*b, "two");
+    auto before = log->GetStats();
+
+    std::unique_ptr<LogReader> r;
+    ASSERT_TRUE(log->NewReader(log->Start(), r));
+    append(*a, "three");
+    append(*b, "four");
+    std::vector<std::string> seen;
+    for (; r->Valid(); r->Next()) {
+        seen.push_back(r->Payload().ToString());
+    }
+    EXPECT_TRUE(r->GetStatus());
+    EXPECT_EQ((std::vector<std::string>{"one", "two"}), seen);
+    EXPECT_EQ((std::vector<std::string>{"three", "four"}),
+              payloads(readLog(*log, two)));
+
+    auto after = log->GetStats();
+    EXPECT_EQ(before.NChunkWrites + 2, after.NChunkWrites) << "only appends";
+    EXPECT_EQ(before.Start, after.Start);
+    EXPECT_EQ(before.NSegmentsCreated, after.NSegmentsCreated);
 }
 
 TEST_F(ReplayTest, IdsAreStableWhenStreamsReopenInAnotherOrder) {

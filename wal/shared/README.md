@@ -19,12 +19,17 @@ Status s = SharedLog::Open(cfg, log);          // recovers, starts threads
 std::unique_ptr<Stream> stream;
 s = log->OpenStream("kvstore-17", stream);     // stable id across restarts
 
-std::unique_ptr<StreamReader> reader;          // recovery
+std::unique_ptr<LogReader> reader;             // recovery
 s = stream->NewReader(checkpointLsn, reader);
 for (; reader->Valid(); reader->Next()) {
     apply(reader->Begin(), reader->End(), reader->Payload());
 }
 s = reader->GetStatus();
+
+s = log->NewReader(oldestCheckpoint, reader);  // every stream, one scan
+for (; reader->Valid(); reader->Next()) {
+    route(reader->StreamName(), reader->Begin(), reader->Payload());
+}
 
 LSN end;
 s = stream->Append(Slice(batch), end);         // wait-free reservation
@@ -43,7 +48,7 @@ fragments anything larger than a chunk.
 
 | Module | Owns |
 |---|---|
-| `SharedLog`, `Stream`, `StreamReader` (`shared_log.cc`) | The stream table (name, id, keepFrom, tail), fragmentation and reassembly, the leader/follower group-commit loop, the flusher threads, Open ordering |
+| `SharedLog`, `Stream`, `LogReader` (`shared_log.cc`) | The stream table (name, id, keepFrom, tail), fragmentation and reassembly, the leader/follower group-commit loop, the flusher threads, Open ordering |
 | `ChunkRing` | Chunk states, generation pins, closer election, backpressure, the batch window, the claim lock, in-order publication, the failure latch, `Durable()` |
 | `LogDirectory`, `Scanner` | File names, segment headers, prewrite, the recycle pool, DSync against FDataSync, atomic manifest replace, reclaim order, the maintenance thread, the record cursor with its stop rules |
 | `format.h` | Byte layout and `Geometry`, the one placement rule both writer and reader use |
@@ -136,15 +141,19 @@ stream's records.
 
 `Stream::NewReader(from)` yields this stream's logical records with
 `begin >= from`, fragments reassembled, bounded by the `Durable()` observed
-at creation. It is read-only and safe concurrently with appends. `from`
-below `Start()` is `NotFound`. A reader that meets a stop rule below its
-bound reports `Corruption`, or `NotFound` if the segment was reclaimed
-under it.
+at creation. `SharedLog::NewReader(from)` yields every registered stream's
+records the same way in one scan, each tagged with `StreamName()`; pads and
+the records of dropped streams are skipped, and a stream whose own start
+point is later than `from` filters on `Begin()` itself. Both are read-only
+and safe concurrently with appends. `from` below `Start()` is `NotFound`.
+A reader that meets a stop rule below its bound reports `Corruption`, or
+`NotFound` if the segment was reclaimed under it.
 
 ## Not here
 
 Per-stream replay indexes (each reader scans from `from`), encryption, a
 log-wide sync, logging. QLS seams: no stream cap, control records are
 payload the caller frames, LSNs are physical addresses, readers are
-bounded by `Durable()`, an archiver is a stream that never appends and
+bounded by `Durable()`, one scan replays every stream
+(`SharedLog::NewReader`), an archiver is a stream that never appends and
 trims to its archived end.

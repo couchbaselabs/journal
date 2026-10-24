@@ -111,10 +111,10 @@ TEST_F(LogDirectoryTest, DurabilityModeSelectsDSyncOpenOrExplicitSync) {
 TEST_F(LogDirectoryTest, WriteFailureIsReturned) {
     auto d = open();
     ASSERT_TRUE(d->Write(SegmentHeaderSize, block('a')));
-    ops->Write = ErrInjectionOps::FailWrite;
+    setWrite(ErrInjectionOps::FailWrite);
     Status s = d->Write(SegmentHeaderSize + BlockSize, block('b'));
     EXPECT_EQ(Status::IOError, s.ErrorCode());
-    ops->Write = ErrInjectionOps::TestWrite;
+    setWrite(ErrInjectionOps::TestWrite);
     EXPECT_TRUE(d->Write(SegmentHeaderSize + BlockSize, block('b')));
 }
 
@@ -125,11 +125,11 @@ TEST_F(LogDirectoryTest, ManifestReplaceIsAtomic) {
     m.streams = {{0, "a", 4096}, {2, "b", 8192}};
     ASSERT_TRUE(d->SaveManifest(m));
 
-    ops->Write = ErrInjectionOps::FailWrite;
+    setWrite(ErrInjectionOps::FailWrite);
     Manifest newer = m;
     newer.streams[0].keepFrom = 1 << 20;
     EXPECT_FALSE(d->SaveManifest(newer));
-    ops->Write = ErrInjectionOps::TestWrite;
+    setWrite(ErrInjectionOps::TestWrite);
 
     // The crash left the old manifest in place and only a tmp behind.
     std::string bytes = readFile(manifestPath(), 0, 4096);

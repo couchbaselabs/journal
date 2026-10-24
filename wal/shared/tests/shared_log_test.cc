@@ -157,13 +157,13 @@ TEST_F(SharedLogTest, WriteFailureFailsTheLogForGood) {
     ASSERT_TRUE(s->WaitDurable(end));
     const LSN frozen = log->Durable();
 
-    ops->Write = ErrInjectionOps::FailWrite;
+    setWrite(ErrInjectionOps::FailWrite);
     ASSERT_TRUE(s->Append("lost", end)) << "append only reserves";
     Status w = s->WaitDurable(end);
     EXPECT_EQ(Status::IOError, w.ErrorCode());
     EXPECT_EQ(frozen, log->Durable());
 
-    ops->Write = ErrInjectionOps::TestWrite;
+    setWrite(ErrInjectionOps::TestWrite);
     EXPECT_EQ(Status::IOError, s->Append("after", end).ErrorCode());
     EXPECT_EQ(Status::IOError, s->WaitDurable(end).ErrorCode());
     EXPECT_EQ(frozen, log->Durable());

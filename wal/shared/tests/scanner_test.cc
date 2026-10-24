@@ -171,9 +171,9 @@ TEST_F(ScannerTest, TornChunkWriteStopsAtTheTornRecord) {
     std::vector<std::string> payloads(4, std::string(1900, 'x'));
     std::string image = chunk(base, payloads, 1, want, end);
     ASSERT_EQ(2 * BlockSize, image.size());
-    ops->Write = ErrInjectionOps::CorruptWrite;
+    setWrite(ErrInjectionOps::CorruptWrite);
     ASSERT_TRUE(d->Write(base, image));
-    ops->Write = ErrInjectionOps::TestWrite;
+    setWrite(ErrInjectionOps::TestWrite);
 
     std::unique_ptr<Scanner> s;
     auto got = scanAll(*d, base, InvalidLSN, &s);

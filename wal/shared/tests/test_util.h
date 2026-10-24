@@ -12,6 +12,7 @@
 
 #include <cstring>
 #include <filesystem>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -51,6 +52,11 @@ protected:
         char buf[32];
         snprintf(buf, sizeof(buf), "%016llx.wal", (unsigned long long)id);
         return dir + "/" + buf;
+    }
+    // The maintenance and flusher threads call through ops concurrently.
+    void setWrite(decltype(TestFileCallback::Write) fn) {
+        std::lock_guard<std::mutex> lk(ops->callbackMutex);
+        ops->Write = std::move(fn);
     }
     std::string manifestPath() const {
         return dir + "/MANIFEST";

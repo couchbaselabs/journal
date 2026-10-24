@@ -153,13 +153,13 @@ TEST_F(MaintenanceTest, ReclaimFailureIsCountedAndTheNextCallRetries) {
         writeInto(*d, id);
     }
     const LSN keepFrom = geometry().SegmentStart(1) + SegmentHeaderSize;
-    ops->Write = ErrInjectionOps::FailWrite;
+    setWrite(ErrInjectionOps::FailWrite);
     d->Reclaim(keepFrom, manifestWith(keepFrom));
     ASSERT_TRUE(waitFor([&] { return stats(*d).NReclaimErrors == 1; }));
     EXPECT_TRUE(exists(segmentPath(0)))
             << "nothing removed before the manifest";
     EXPECT_EQ(SegmentHeaderSize, d->Start());
-    ops->Write = ErrInjectionOps::TestWrite;
+    setWrite(ErrInjectionOps::TestWrite);
 
     d->Reclaim(keepFrom, manifestWith(keepFrom));
     ASSERT_TRUE(waitFor([&] { return d->Start() == keepFrom; }));

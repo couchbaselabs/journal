@@ -202,8 +202,18 @@ public:
     void Next();
     // LSN of the record's first byte (its first fragment).
     LSN Begin() const;
-    // LSN just past the record: the next restart point.
+    // LSN just past the record.
     LSN End() const;
+    // The lowest LSN a new reader must start from to miss nothing this one
+    // has not yielded: the lowest Begin() of a record still being
+    // assembled, else End() (or where the read ended, once !Valid()).
+    // Always a valid `from`. Records come in End() order while their
+    // fragments interleave, so a reader restarted at End() alone loses a
+    // record whose first fragment lies below it, or one straddling this
+    // reader's bound. To resume, open NewReader(ResumeFrom()) and skip the
+    // records with End() <= the last End() consumed here; the current
+    // record counts as consumed. Every record then arrives exactly once.
+    LSN ResumeFrom() const;
     // Valid until Next().
     Slice Payload() const;
     // The stream the record belongs to. Valid until Next().

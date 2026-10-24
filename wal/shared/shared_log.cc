@@ -349,6 +349,15 @@ LSN LogReader::End() const {
     return impl->end;
 }
 
+LSN LogReader::ResumeFrom() const {
+    const Impl& d = *impl;
+    LSN at = d.scan->ReachedBound() ? d.bound : d.scan->Tail();
+    for (const auto& [key, p] : d.partial) {
+        at = std::min(at, p.begin);
+    }
+    return at;
+}
+
 Slice LogReader::Payload() const {
     return impl->payload;
 }

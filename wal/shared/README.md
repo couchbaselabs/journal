@@ -29,6 +29,7 @@ s = reader->GetStatus();
 s = log->NewReader(oldestCheckpoint, reader);  // every stream, one scan
 for (; reader->Valid(); reader->Next()) {
     route(reader->StreamName(), reader->Begin(), reader->Payload());
+    checkpoint(reader->ResumeFrom(), reader->End()); // tailing: see Reading
 }
 
 LSN end;
@@ -159,6 +160,15 @@ point is later than `from` filters on `Begin()` itself. Both are read-only
 and safe concurrently with appends. `from` below `Start()` is `NotFound`.
 A reader that meets a stop rule below its bound reports `Corruption`, or
 `NotFound` if the segment was reclaimed under it.
+
+Records come in `End()` order while the fragments of different records
+interleave, so a reader restarted at the last `End()` silently loses a
+record whose first fragment lies below it, or one straddling the previous
+reader's bound. `ResumeFrom()` is the restart point that loses nothing:
+the lowest `Begin()` of a record still being assembled, else the current
+record's `End()` or where the read ended. Open `NewReader(ResumeFrom())`
+and skip the records with `End()` at or below the last `End()` consumed;
+every record then arrives exactly once.
 
 ## Not here
 

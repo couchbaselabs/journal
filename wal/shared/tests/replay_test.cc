@@ -578,3 +578,116 @@ TEST_F(ReplayTest, AFragmentSetWithoutItsLastPieceIsDropped) {
     EXPECT_EQ((std::vector<std::string>{"complete"}),
               payloads(readAll(*s, log->Start())));
 }
+
+TEST_F(ReplayTest, ResumeFromRestartsAReaderWithoutLosingARecord) {
+    {
+        auto log = open();
+        auto a = stream(*log, "a");
+        auto b = stream(*log, "b");
+    }
+    // Plant a chunk where every record but the last completes while
+    // another one is open: a1 b1 b2 a2 a1 b2 a2, yielded as b1 a1 b2 a2.
+    LogDirectory::Recovery rec;
+    std::unique_ptr<LogDirectory> d;
+    ASSERT_TRUE(LogDirectory::Open(config, d, rec));
+    const LSN base = d->Start();
+    std::string image;
+    std::vector<LSN> at;
+    auto plant = [&](uint32_t id,
+                     uint32_t seq,
+                     const std::string& payload,
+                     uint16_t flags) {
+        at.push_back(base + image.size());
+        image += encodeRecord(
+                at.back(), id, seq, payload, rec.manifest.epoch, flags);
+    };
+    plant(0, 0, "a1-first ", FirstFragment);
+    plant(1, 0, "b1", FirstFragment | LastFragment);
+    plant(1, 1, "b2-first ", FirstFragment);
+    plant(0, 1, "a2-first ", FirstFragment);
+    plant(0, 0, "a1-last", LastFragment);
+    plant(1, 1, "b2-last", LastFragment);
+    plant(0, 1, "a2-last", LastFragment);
+    image.resize(BlockSize, '\0');
+    ASSERT_TRUE(d->Write(base, image));
+    d.reset();
+
+    // Nothing seals the active chunk, so a three-fragment record stays
+    // half durable: its first two chunks published, the last not.
+    config.MinFlushInterval = 30s;
+    auto log = open();
+    auto a = stream(*log, "a");
+    auto b = stream(*log, "b");
+    const std::string big(geometry().MaxFragmentPayload() * 2, 'A');
+    const LSN bigBegin = log->Durable();
+    const LSN bigEnd = append(*a, big, false);
+    ASSERT_TRUE(waitFor([&] {
+        return log->Durable() > bigBegin && log->Durable() < bigEnd;
+    }));
+    std::unique_ptr<LogReader> straddling, straddlingA;
+    ASSERT_TRUE(log->NewReader(log->Start(), straddling));
+    ASSERT_TRUE(a->NewReader(log->Start(), straddlingA));
+    append(*b, "b3");
+
+    // Every stop a tailing consumer could make: after each record, and at
+    // the end of the read.
+    struct Checkpoint {
+        LSN resume;
+        LSN lastEnd;
+        std::vector<Rec> consumed;
+    };
+    auto checkpoints = [&](LogReader& r) {
+        std::vector<Checkpoint> out;
+        std::vector<Rec> consumed;
+        LSN lastEnd = 0;
+        for (; r.Valid(); r.Next()) {
+            consumed.push_back({r.Begin(),
+                                r.End(),
+                                r.Payload().ToString(),
+                                std::string(r.StreamName())});
+            lastEnd = r.End();
+            out.push_back({r.ResumeFrom(), lastEnd, consumed});
+        }
+        EXPECT_TRUE(r.GetStatus()) << r.GetStatus().String();
+        out.push_back({r.ResumeFrom(), lastEnd, consumed});
+        return out;
+    };
+    const auto cpLog = checkpoints(*straddling);
+    const auto cpA = checkpoints(*straddlingA);
+    ASSERT_EQ(5u, cpLog.size());
+    EXPECT_EQ(at[0], cpLog[0].resume) << "a1 open at b1";
+    EXPECT_EQ(at[2], cpLog[1].resume) << "b2 and a2 open at a1";
+    EXPECT_EQ(at[3], cpLog[2].resume) << "a2 open at b2";
+    EXPECT_EQ(cpLog[3].lastEnd, cpLog[3].resume) << "nothing open at a2";
+    EXPECT_EQ(bigBegin, cpLog[4].resume) << "the straddler, at the end";
+    ASSERT_EQ(3u, cpA.size());
+    EXPECT_EQ(at[3], cpA[0].resume);
+    EXPECT_EQ(cpA[1].lastEnd, cpA[1].resume);
+    EXPECT_EQ(bigBegin, cpA[2].resume);
+
+    const auto all = readLog(*log, log->Start());
+    const auto allA = readAll(*a, log->Start());
+    ASSERT_EQ(6u, all.size());
+    EXPECT_EQ(bigEnd, all[4].end);
+    EXPECT_EQ(all.size() - 2, readLog(*log, cpLog[0].lastEnd).size())
+            << "restarting at b1's End loses a1";
+
+    // Resuming from any checkpoint with the skip rule yields the rest of
+    // the log exactly once.
+    auto resume = [&](const std::vector<Checkpoint>& cps,
+                      const std::vector<Rec>& want,
+                      auto read) {
+        for (const auto& cp : cps) {
+            std::vector<Rec> got = cp.consumed;
+            for (const Rec& r : read(cp.resume)) {
+                if (r.end > cp.lastEnd) {
+                    got.push_back(r);
+                }
+            }
+            EXPECT_EQ(summary(want), summary(got))
+                    << "resumed from " << cp.resume << " after " << cp.lastEnd;
+        }
+    };
+    resume(cpLog, all, [&](LSN from) { return readLog(*log, from); });
+    resume(cpA, allA, [&](LSN from) { return readAll(*a, from); });
+}

@@ -34,6 +34,9 @@ for (; reader->Valid(); reader->Next()) {
 LSN end;
 s = stream->Append(Slice(batch), end);         // wait-free reservation
 s = stream->WaitDurable(end);                  // group commit; may lead
+log->NotifyDurable(end, [=](Status s) {        // or ack without a thread
+    reply(s);
+});
 
 stream->Trim(oldestNeededLsn);                 // reclaim happens off-thread
 uint64_t live = stream->RetainedBytes();       // drives magma's MaxWALSize
@@ -76,6 +79,14 @@ chunk open for `MinFlushInterval` or until `MinFlushBytes` (the byte floor
 expires after eight intervals). They spin 256 times before sleeping, so
 the next write starts the instant a chunk has data. Up to `NumFlushers`
 writes are in flight at once; the claim lock is only ever `try_lock`ed.
+
+`NotifyDurable(lsn, fn)` is the asynchronous form: fn runs once, with OK
+on the thread that publishes the chunk holding `lsn` (inline when it is
+already durable), with the latched error if the log fails first, or with
+`Cancelled` if the log closes first. It is not a waiter and never opens
+the batch window, so a server acknowledging many in-flight requests rides
+the configured batching instead of forcing a write per request. fn must
+be short and must not block on the log.
 
 Chunk writes go through a handle opened `O_DSYNC` (and `O_DIRECT` when
 `UseDirectIO`), the same kernel path as `pwritev2(RWF_DSYNC)`, or are
@@ -155,5 +166,6 @@ Per-stream replay indexes (each reader scans from `from`), encryption, a
 log-wide sync, logging. QLS seams: no stream cap, control records are
 payload the caller frames, LSNs are physical addresses, readers are
 bounded by `Durable()`, one scan replays every stream
-(`SharedLog::NewReader`), an archiver is a stream that never appends and
+(`SharedLog::NewReader`), durability is acknowledged without a thread per
+request (`NotifyDurable`), an archiver is a stream that never appends and
 trims to its archived end.

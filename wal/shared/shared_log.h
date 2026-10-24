@@ -16,6 +16,7 @@
 
 #include <chrono>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -256,6 +257,19 @@ public:
     LSN Durable() const;
     // Oldest LSN still on disk.
     LSN Start() const;
+
+    // Runs fn exactly once: with OK once Durable() >= lsn, with the latched
+    // write error if the log fails before that, or with Cancelled if the
+    // log is destroyed before that. Already satisfied, fn runs inline
+    // before this returns. Otherwise it runs on the thread that published
+    // the chunk (a flusher or a WaitDurable leader) or on a later caller's
+    // thread, so fn must be short and must not block on the log: a
+    // WaitDurable inside it would stall the flusher meant to satisfy it.
+    //
+    // Not a waiter: unlike WaitDurable it leaves the batch window closed,
+    // so fn fires when MinFlushInterval or MinFlushBytes seals the chunk,
+    // or a waiter does. WaitDurable stays the "blocked, flush now" path.
+    void NotifyDurable(LSN lsn, std::function<void(Status)> fn);
 
     SharedLogStats GetStats() const;
 

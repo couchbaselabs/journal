@@ -1,0 +1,213 @@
+// NotifyDurable: each callback fires exactly once, in LSN order, from
+// whichever thread publishes, without opening the batch window.
+#include "wal/shared/shared_log.h"
+#include "wal/shared/tests/test_util.h"
+
+#include <atomic>
+#include <chrono>
+#include <mutex>
+#include <optional>
+#include <thread>
+#include <vector>
+
+using namespace magma;
+using namespace magma::shared_log;
+using namespace magma::shared_log::test;
+using namespace std::chrono_literals;
+
+class NotifyTest : public LogTest {
+protected:
+    std::shared_ptr<SharedLog> open() {
+        std::shared_ptr<SharedLog> log;
+        Status s = SharedLog::Open(config, log);
+        EXPECT_TRUE(s) << s.String();
+        return log;
+    }
+    std::unique_ptr<Stream> stream(SharedLog& log, const char* name) {
+        std::unique_ptr<Stream> s;
+        Status st = log.OpenStream(name, s);
+        EXPECT_TRUE(st) << st.String();
+        return s;
+    }
+    LSN append(Stream& s, const std::string& payload) {
+        LSN end = 0;
+        EXPECT_TRUE(s.Append(payload, end));
+        return end;
+    }
+};
+
+TEST_F(NotifyTest, FiresInlineWhenAlreadyDurable) {
+    auto log = open();
+    auto s = stream(*log, "s");
+    LSN end = append(*s, "x");
+    ASSERT_TRUE(s->WaitDurable(end));
+    std::optional<Status> got;
+    std::thread::id ran;
+    log->NotifyDurable(end, [&](Status st) {
+        got = st;
+        ran = std::this_thread::get_id();
+    });
+    ASSERT_TRUE(got.has_value());
+    EXPECT_TRUE(*got) << got->String();
+    EXPECT_EQ(std::this_thread::get_id(), ran);
+}
+
+TEST_F(NotifyTest, FiresFromABackgroundFlusherWithoutAWaiter) {
+    config.MinFlushInterval = 20ms;
+    auto log = open();
+    auto s = stream(*log, "s");
+    const std::thread::id me = std::this_thread::get_id();
+    std::atomic<bool> fired{false};
+    std::atomic<bool> durableOnAnotherThread{false};
+    LSN end = append(*s, std::string(100, 'x'));
+    log->NotifyDurable(end, [&](Status st) {
+        durableOnAnotherThread =
+                st && log->Durable() >= end && std::this_thread::get_id() != me;
+        fired = true;
+    });
+    ASSERT_TRUE(waitFor([&] { return fired.load(); }));
+    EXPECT_TRUE(durableOnAnotherThread);
+    EXPECT_EQ(0u, log->GetStats().NLeaderFlushes);
+}
+
+TEST_F(NotifyTest, IsNotAWaiterAndLeavesTheBatchWindowClosed) {
+    config.MinFlushInterval = 30s;
+    auto log = open();
+    auto s = stream(*log, "s");
+    LSN end = append(*s, "x");
+    std::atomic<bool> fired{false};
+    log->NotifyDurable(end, [&](Status) { fired = true; });
+    std::this_thread::sleep_for(50ms);
+    EXPECT_FALSE(fired);
+    EXPECT_EQ(0u, log->GetStats().NChunkWrites);
+
+    ASSERT_TRUE(s->WaitDurable(end));
+    ASSERT_TRUE(waitFor([&] { return fired.load(); }));
+    EXPECT_EQ(1u, log->GetStats().NChunkWrites);
+}
+
+TEST_F(NotifyTest, FiresInLsnOrderAcrossOnePublish) {
+    config.MinFlushInterval = 30s;
+    auto log = open();
+    auto s = stream(*log, "s");
+    std::vector<LSN> ends;
+    for (int i = 0; i < 5; i++) {
+        ends.push_back(append(*s, "r" + std::to_string(i)));
+    }
+    std::mutex m;
+    std::vector<LSN> fired;
+    for (LSN e : {ends[3], ends[0], ends[4], ends[2], ends[1]}) {
+        log->NotifyDurable(e, [&, e](Status st) {
+            std::lock_guard<std::mutex> lk(m);
+            if (st) {
+                fired.push_back(e);
+            }
+        });
+    }
+    {
+        std::lock_guard<std::mutex> lk(m);
+        EXPECT_TRUE(fired.empty());
+    }
+    ASSERT_TRUE(s->WaitDurable(ends[4]));
+    ASSERT_TRUE(waitFor([&] {
+        std::lock_guard<std::mutex> lk(m);
+        return fired.size() == ends.size();
+    }));
+    EXPECT_EQ(ends, fired);
+    EXPECT_EQ(1u, log->GetStats().NChunkWrites);
+}
+
+TEST_F(NotifyTest, FailureFiresTheErrorAndLaterRegistrationsFireInline) {
+    auto log = open();
+    auto s = stream(*log, "s");
+    LSN ok = append(*s, "ok");
+    ASSERT_TRUE(s->WaitDurable(ok));
+
+    setWrite(ErrInjectionOps::FailWrite);
+    LSN lost = append(*s, "lost");
+    std::mutex m;
+    std::optional<Status> got;
+    log->NotifyDurable(lost, [&](Status st) {
+        std::lock_guard<std::mutex> lk(m);
+        got = st;
+    });
+    EXPECT_EQ(Status::IOError, s->WaitDurable(lost).ErrorCode());
+    ASSERT_TRUE(waitFor([&] {
+        std::lock_guard<std::mutex> lk(m);
+        return got.has_value();
+    }));
+    EXPECT_EQ(Status::IOError, got->ErrorCode());
+
+    std::optional<Status> later;
+    log->NotifyDurable(lost, [&](Status st) { later = st; });
+    ASSERT_TRUE(later.has_value());
+    EXPECT_EQ(Status::IOError, later->ErrorCode());
+
+    // What was durable before the failure still is, as for WaitDurable.
+    std::optional<Status> before;
+    log->NotifyDurable(ok, [&](Status st) { before = st; });
+    ASSERT_TRUE(before.has_value());
+    EXPECT_TRUE(*before) << before->String();
+}
+
+TEST_F(NotifyTest, DestructorFiresCancelledForAnLsnNeverAppended) {
+    auto log = open();
+    auto s = stream(*log, "s");
+    std::optional<Status> got;
+    log->NotifyDurable(log->Durable() + config.SegmentSize,
+                       [&](Status st) { got = st; });
+    EXPECT_FALSE(got.has_value());
+    s.reset();
+    log.reset();
+    ASSERT_TRUE(got.has_value());
+    EXPECT_EQ(Status::Cancelled, got->ErrorCode());
+}
+
+TEST_F(NotifyTest, EveryRegistrationFiresExactlyOnceUnderLoad) {
+    constexpr int Threads = 8;
+    constexpr int Appends = 10000;
+    config.FS = DefaultFileSystem();
+    auto log = open();
+    std::vector<std::unique_ptr<Stream>> streams;
+    for (int t = 0; t < Threads; t++) {
+        streams.push_back(stream(*log, ("s" + std::to_string(t)).c_str()));
+    }
+    std::vector<std::atomic<int>> fired(Threads * Appends);
+    std::atomic<int> total{0};
+    std::atomic<int> bad{0};
+    std::vector<std::thread> threads;
+    for (int t = 0; t < Threads; t++) {
+        threads.emplace_back([&, t] {
+            Stream& s = *streams[t];
+            for (int i = 0; i < Appends; i++) {
+                LSN end = 0;
+                if (!s.Append("p", end)) {
+                    bad++;
+                    return;
+                }
+                const int k = t * Appends + i;
+                log->NotifyDurable(end, [&, k, end](Status st) {
+                    if (!st || log->Durable() < end) {
+                        bad++;
+                    }
+                    fired[k]++;
+                    total++;
+                });
+                if (i % 1000 == 999 && !s.WaitDurable(end)) {
+                    bad++;
+                }
+            }
+        });
+    }
+    for (auto& t : threads) {
+        t.join();
+    }
+    ASSERT_TRUE(waitFor([&] { return total.load() == Threads * Appends; }));
+    EXPECT_EQ(0, bad.load());
+    int notOnce = 0;
+    for (auto& f : fired) {
+        notOnce += f.load() != 1;
+    }
+    EXPECT_EQ(0, notOnce);
+    EXPECT_GT(log->GetStats().NChunkWrites, 1u);
+}

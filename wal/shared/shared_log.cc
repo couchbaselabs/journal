@@ -48,6 +48,12 @@ struct SharedLog::Impl {
     alignas(64) std::atomic<uint64_t> nLeaderFlushes{0};
     std::atomic<uint64_t> nFollowerWaits{0};
 
+    // Durability notifications in LSN order. nPending mirrors the map's
+    // size so the publish path pays one load while nothing is registered.
+    std::mutex notifyMutex;
+    std::multimap<LSN, std::function<void(Status)>> pending;
+    std::atomic<size_t> nPending{0};
+
     // Claims one chunk, writes it and publishes it. False when there was
     // nothing to claim.
     bool flushOnce(ChunkRing::Urgency urgency) {
@@ -57,7 +63,43 @@ struct SharedLog::Impl {
         }
         Status s = dir->Write(flush->Base(), flush->Bytes());
         ring->Publish(std::move(*flush), s);
+        notifyDurable();
         return true;
+    }
+
+    // Pops every pending fn with an LSN <= upTo and runs them with `s`,
+    // outside the mutex and in LSN order.
+    void fire(LSN upTo, const Status& s) {
+        std::vector<std::function<void(Status)>> ready;
+        {
+            std::lock_guard<std::mutex> lk(notifyMutex);
+            auto end = pending.upper_bound(upTo);
+            for (auto it = pending.begin(); it != end; ++it) {
+                ready.push_back(std::move(it->second));
+            }
+            pending.erase(pending.begin(), end);
+            nPending.store(pending.size(), std::memory_order_relaxed);
+        }
+        for (auto& fn : ready) {
+            fn(s);
+        }
+    }
+
+    // Fires what the ring has made durable, and everything else with the
+    // error once it has failed.
+    void notifyDurable() {
+        // Pairs with the fence in NotifyDurable. A registration and a
+        // publish each store then load the other's word, so without the
+        // fences both could see the old value and the notification would
+        // wait for a publish that may never come.
+        std::atomic_thread_fence(std::memory_order_seq_cst);
+        if (nPending.load(std::memory_order_relaxed) == 0) {
+            return;
+        }
+        fire(ring->Durable(), Status::OK());
+        if (Status failure = ring->Failure(); !failure) {
+            fire(InvalidLSN, failure);
+        }
     }
 
     // Blocks until lsn is durable, writing a chunk inline whenever no flush
@@ -436,6 +478,12 @@ SharedLog::~SharedLog() {
     for (auto& t : d.flushers) {
         t.join();
     }
+    // The flushers drained the ring, so once what it published has fired
+    // the rest was never appended.
+    d.notifyDurable();
+    d.fire(InvalidLSN,
+           Status(Status::Cancelled,
+                  "SharedLog: closed before the LSN was appended"));
     (void)d.dir->SaveManifest(d.snapshot());
     d.dir.reset();
     d.ring.reset();
@@ -564,6 +612,18 @@ LSN SharedLog::Durable() const {
 
 LSN SharedLog::Start() const {
     return impl->dir->Start();
+}
+
+void SharedLog::NotifyDurable(LSN lsn, std::function<void(Status)> fn) {
+    Impl& d = *impl;
+    {
+        std::lock_guard<std::mutex> lk(d.notifyMutex);
+        d.pending.emplace(lsn, std::move(fn));
+        d.nPending.store(d.pending.size(), std::memory_order_relaxed);
+    }
+    // Drains inline when lsn is already durable, and otherwise closes the
+    // race with a publish that ran before the registration was visible.
+    d.notifyDurable();
 }
 
 SharedLogStats SharedLog::GetStats() const {

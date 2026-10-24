@@ -281,3 +281,49 @@ TEST_F(SharedLogTest, QueuedReclaimDoesNotUndoANewerRegistration) {
     ASSERT_EQ(2u, m.streams.size()) << "B survived the reclaim";
     EXPECT_EQ("B", m.streams[1].name);
 }
+
+TEST_F(SharedLogTest, ReclaimKeepsTheSegmentHoldingTheLastDurableByte) {
+    // Only WaitDurable seals, so chunk sizes are exactly what the test
+    // appends between waits.
+    config.MinFlushInterval = std::chrono::seconds(30);
+    const LSN segmentEnd = config.SegmentSize;
+    // `step` seals as exactly one block: a record ending on the block
+    // boundary would also carry a Pad record.
+    const std::string step(BlockSize - 2 * RecordHeaderSize, 'x');
+    const std::string block(BlockSize - RecordHeaderSize, 'x');
+    {
+        std::shared_ptr<SharedLog> log;
+        ASSERT_TRUE(SharedLog::Open(config, log));
+        std::unique_ptr<Stream> a;
+        ASSERT_TRUE(log->OpenStream("A", a));
+        LSN end = 0;
+        ASSERT_TRUE(a->Append(Slice(step), end));
+        ASSERT_TRUE(a->WaitDurable(end));
+        // The next segment can never be built.
+        setWrite([](BasicFile* f, int64_t off, const char* src, size_t len) {
+            if (off == 0 && len == BlockSize) {
+                return Status(Status::IOError, "segment header");
+            }
+            return ErrInjectionOps::TestWrite(f, off, src, len);
+        });
+        // Durable() is the last record's end; its chunk ends a block later.
+        while (log->Durable() < segmentEnd - config.ChunkSize - BlockSize) {
+            ASSERT_TRUE(a->Append(Slice(step), end));
+            ASSERT_TRUE(a->WaitDurable(end));
+        }
+        // One exactly full chunk ends the log on the segment boundary.
+        for (uint32_t i = 0; i < config.ChunkSize / BlockSize; i++) {
+            ASSERT_TRUE(a->Append(Slice(block), end));
+        }
+        ASSERT_TRUE(a->WaitDurable(end));
+        ASSERT_EQ(segmentEnd, log->Durable());
+
+        a->Trim(a->Tail());
+        EXPECT_FALSE(waitFor([&] { return !exists(segmentPath(0)); },
+                             std::chrono::milliseconds(500)));
+        setWrite(ErrInjectionOps::TestWrite);
+    }
+    std::shared_ptr<SharedLog> log;
+    ASSERT_TRUE(SharedLog::Open(config, log));
+    EXPECT_GE(log->Durable(), segmentEnd) << "LSNs never go backwards";
+}

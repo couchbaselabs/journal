@@ -131,10 +131,11 @@ struct SharedLog::Impl {
     }
 
     // Reclaims whatever every stream has released. Caller holds
-    // streamMutex. The floor is clamped to Durable(): segments at or past
-    // it may still be written into.
+    // streamMutex. The floor stays inside the segment holding the last
+    // durable byte: segments past it may still be written into, and
+    // recovery finds the tail only in a segment that exists.
     void reclaimLocked() {
-        LSN floor = ring->Durable();
+        LSN floor = ring->Durable() - 1;
         for (const auto& [id, e] : streams) {
             floor = std::min(floor,
                              e->keepFrom.load(std::memory_order_acquire));

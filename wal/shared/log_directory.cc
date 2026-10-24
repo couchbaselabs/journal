@@ -64,7 +64,247 @@ bool parseSegmentName(const std::string& name, uint64_t& id) {
     return end && *end == '\0';
 }
 
+std::string segmentPathIn(const std::string& dir, uint64_t id) {
+    char buf[32];
+    snprintf(buf, sizeof(buf), "%016llx.wal", (unsigned long long)id);
+    return dir + "/" + buf;
+}
+
+// Reads the header block of segment `id` through a fresh read-only handle
+// and validates it. NotFound when the file is missing.
+Status readSegmentHeader(const FileSystem& fs,
+                         const std::string& dir,
+                         uint64_t id,
+                         const Geometry& geometry,
+                         std::unique_ptr<File>& file) {
+    file = fs.MakeFile(segmentPathIn(dir, id));
+    Status s = file->Open(File::ReadOnly);
+    if (!s) {
+        return s;
+    }
+    AlignedBuffer block(BlockSize);
+    size_t n = 0;
+    s = file->Read(0, BlockSize, block.data, &n);
+    if (!s) {
+        return s;
+    }
+    if (n < sizeof(SegmentHeader)) {
+        return Status(Status::Corruption,
+                      segmentPathIn(dir, id) + ": truncated header");
+    }
+    SegmentHeader h;
+    memcpy(&h, block.data, sizeof(h));
+    s = CheckSegmentHeader(h, id, geometry);
+    if (!s) {
+        return Status(s, segmentPathIn(dir, id));
+    }
+    return Status::OK();
+}
+
 } // namespace
+
+struct Scanner::Impl {
+    FileSystem fs;
+    std::string dir;
+    Geometry geometry;
+    LSN bound;
+
+    // A record can be as large as a chunk, so the window holds one plus
+    // the block of padding that may precede it.
+    AlignedBuffer window;
+    LSN windowStart{0};
+    size_t windowLen{0};
+    std::unique_ptr<File> file;
+    uint64_t fileSegment{InvalidLSN};
+
+    LSN pos;
+    LSN tail;
+    uint32_t maxEpoch{0};
+    bool valid{false};
+    bool reachedBound{false};
+    RecoveryStop stop{RecoveryStop::EmptyLog};
+    Status status;
+    ParsedRecord current{};
+    LSN begin{0};
+
+    Impl(const FileSystem& fs,
+         const std::string& dir,
+         const Geometry& geometry,
+         LSN from,
+         LSN bound)
+        : fs(fs),
+          dir(dir),
+          geometry(geometry),
+          bound(bound),
+          window(geometry.chunkSize + BlockSize),
+          pos(from),
+          tail(from) {
+    }
+
+    void end(RecoveryStop why) {
+        valid = false;
+        stop = why;
+    }
+
+    void fail(Status s) {
+        valid = false;
+        status = std::move(s);
+    }
+
+    // Opens the segment holding pos, validating its header. A missing
+    // segment ends the scan: EmptyLog if nothing was seen yet, else a gap.
+    bool openSegment(uint64_t seg) {
+        windowLen = 0;
+        fileSegment = InvalidLSN;
+        Status s = readSegmentHeader(fs, dir, seg, geometry, file);
+        if (s.ErrorCode() == Status::NotFound) {
+            end(tail == pos && stop == RecoveryStop::EmptyLog
+                        ? RecoveryStop::EmptyLog
+                        : RecoveryStop::SegmentGap);
+            return false;
+        }
+        if (!s) {
+            fail(s);
+            return false;
+        }
+        fileSegment = seg;
+        return true;
+    }
+
+    // Slides the window to start at pos. A short read (file shorter than
+    // the segment) leaves zeros, which read as unwritten space.
+    bool fill(LSN segEnd) {
+        const size_t want = std::min<uint64_t>(window.size, segEnd - pos);
+        size_t n = 0;
+        Status s = file->Read(
+                geometry.OffsetInSegment(pos), want, window.data, &n);
+        if (!s) {
+            fail(s);
+            return false;
+        }
+        if (n < want) {
+            memset(window.data + n, 0, want - n);
+        }
+        windowStart = pos;
+        windowLen = want;
+        return true;
+    }
+
+    void advance() {
+        for (;;) {
+            if (pos >= bound) {
+                valid = false;
+                reachedBound = true;
+                return;
+            }
+            const uint64_t seg = geometry.SegmentOf(pos);
+            const LSN segEnd = geometry.SegmentStart(seg + 1);
+            if (pos % BlockSize == 0) {
+                // Only the writer's placement rule can say whether this is
+                // the unused end of a segment or a chunk boundary.
+                const LSN nextBase = geometry.NextChunkBase(pos);
+                if (nextBase != pos) {
+                    pos = nextBase;
+                    continue;
+                }
+            }
+            if (fileSegment != seg && !openSegment(seg)) {
+                return;
+            }
+            const size_t need = std::min<uint64_t>(BlockSize, segEnd - pos);
+            if (pos < windowStart || pos + need > windowStart + windowLen) {
+                if (!fill(segEnd)) {
+                    return;
+                }
+            }
+            const size_t avail = windowStart + windowLen - pos;
+            const auto* p = reinterpret_cast<const std::byte*>(
+                    window.data + (pos - windowStart));
+            RecoveryStop why = RecoveryStop::EmptyLog;
+            switch (CheckRecord(p, avail, pos, maxEpoch, current, why)) {
+            case RecordCheck::Valid:
+                if (pos + current.size > bound) {
+                    valid = false;
+                    reachedBound = true;
+                    return;
+                }
+                begin = pos;
+                tail = pos + current.size;
+                maxEpoch = std::max(maxEpoch, current.header.Epoch);
+                valid = true;
+                return;
+            case RecordCheck::Padding:
+                pos += current.size;
+                continue;
+            case RecordCheck::NeedMore:
+                if (windowStart == pos &&
+                    windowLen ==
+                            std::min<uint64_t>(window.size, segEnd - pos)) {
+                    // Longer than any record the writer can produce.
+                    end(RecoveryStop::TornRecord);
+                    return;
+                }
+                if (!fill(segEnd)) {
+                    return;
+                }
+                continue;
+            case RecordCheck::Stop:
+                end(why);
+                return;
+            }
+        }
+    }
+};
+
+Scanner::Scanner(std::unique_ptr<Impl> impl) : impl(std::move(impl)) {
+}
+
+Scanner::~Scanner() = default;
+
+bool Scanner::Valid() const {
+    return impl->valid;
+}
+
+void Scanner::Next() {
+    impl->pos = impl->tail;
+    impl->advance();
+}
+
+const RecordHeader& Scanner::Header() const {
+    return impl->current.header;
+}
+
+Slice Scanner::Payload() const {
+    return impl->current.payload;
+}
+
+LSN Scanner::Begin() const {
+    return impl->begin;
+}
+
+LSN Scanner::End() const {
+    return impl->tail;
+}
+
+Status Scanner::GetStatus() const {
+    return impl->status;
+}
+
+LSN Scanner::Tail() const {
+    return impl->tail;
+}
+
+bool Scanner::ReachedBound() const {
+    return impl->reachedBound;
+}
+
+RecoveryStop Scanner::Stop() const {
+    return impl->stop;
+}
+
+uint32_t Scanner::MaxEpoch() const {
+    return impl->maxEpoch;
+}
 
 struct LogDirectory::Impl {
     SharedLogConfig config;
@@ -131,6 +371,12 @@ struct LogDirectory::Impl {
     Status loadManifest(Manifest& out) const;
     Status saveManifest(const Manifest& manifest);
 
+    // Zeroes the rest of the block that holds the recovered tail, so what a
+    // torn chunk left after the last valid record cannot read as a torn
+    // record in front of the next life's chunks. One block, only when
+    // needed.
+    Status cleanTail(LSN tail);
+
     // Creates (or adopts) segment `id` and opens its write handle.
     Status prepareSegment(uint64_t id, bool prewrite);
     Status buildSegment(uint64_t id, bool prewrite);
@@ -164,30 +410,47 @@ Status LogDirectory::Impl::list(Listing& out) const {
 
 Status LogDirectory::Impl::validateSegmentHeaders(
         const std::vector<uint64_t>& live) const {
-    AlignedBuffer block(BlockSize);
     for (uint64_t id : live) {
-        auto f = config.FS.MakeFile(segmentPath(id));
-        Status s = f->Open(File::ReadOnly);
+        std::unique_ptr<File> f;
+        Status s = readSegmentHeader(config.FS, dir, id, geometry, f);
         if (!s) {
             return s;
-        }
-        size_t n = 0;
-        s = f->Read(0, BlockSize, block.data, &n);
-        if (!s) {
-            return s;
-        }
-        if (n < sizeof(SegmentHeader)) {
-            return Status(Status::Corruption,
-                          segmentPath(id) + ": truncated header");
-        }
-        SegmentHeader h;
-        memcpy(&h, block.data, sizeof(h));
-        s = CheckSegmentHeader(h, id, geometry);
-        if (!s) {
-            return Status(s, segmentPath(id));
         }
     }
     return Status::OK();
+}
+
+Status LogDirectory::Impl::cleanTail(LSN tail) {
+    const uint64_t inBlock = tail % BlockSize;
+    if (inBlock == 0) {
+        return Status::OK();
+    }
+    const LSN blockStart = tail - inBlock;
+    auto f = config.FS.MakeFile(segmentPath(geometry.SegmentOf(tail)));
+    Status s = f->Open(File::ReadWrite);
+    if (!s) {
+        return s;
+    }
+    AlignedBuffer block(BlockSize);
+    size_t n = 0;
+    s = f->Read(
+            geometry.OffsetInSegment(blockStart), BlockSize, block.data, &n);
+    if (!s) {
+        return s;
+    }
+    const char* rest = block.data + inBlock;
+    if (std::all_of(rest, rest + (BlockSize - inBlock), [](char c) {
+            return c == 0;
+        })) {
+        return f->Close();
+    }
+    memset(block.data + inBlock, 0, BlockSize - inBlock);
+    s = f->Write(geometry.OffsetInSegment(blockStart), block.data, BlockSize);
+    if (s) {
+        s = f->Sync();
+    }
+    Status closed = f->Close();
+    return s ? closed : s;
 }
 
 Status LogDirectory::Impl::loadManifest(Manifest& out) const {
@@ -390,13 +653,31 @@ Status LogDirectory::Open(const SharedLogConfig& config,
             return s;
         }
     }
-    rec.tail = listing.live.empty()
-                       ? 0
-                       : impl->geometry.SegmentStart(listing.live.front()) +
-                                 SegmentHeaderSize;
-    rec.stop = RecoveryStop::EmptyLog;
 
-    impl->epoch = rec.manifest.epoch + 1;
+    uint32_t scannedEpoch = 0;
+    if (listing.live.empty()) {
+        rec.tail = 0;
+        rec.stop = RecoveryStop::EmptyLog;
+    } else {
+        const LSN start = impl->geometry.SegmentStart(listing.live.front()) +
+                          SegmentHeaderSize;
+        Scanner scan(std::make_unique<Scanner::Impl>(
+                config.FS, impl->dir, impl->geometry, start, InvalidLSN));
+        for (scan.impl->advance(); scan.Valid(); scan.Next()) {
+        }
+        if (!scan.GetStatus()) {
+            return scan.GetStatus();
+        }
+        rec.tail = scan.Tail();
+        rec.stop = scan.Stop();
+        scannedEpoch = scan.MaxEpoch();
+        s = impl->cleanTail(rec.tail);
+        if (!s) {
+            return s;
+        }
+    }
+
+    impl->epoch = std::max(rec.manifest.epoch, scannedEpoch) + 1;
     rec.manifest.epoch = impl->epoch;
     s = impl->saveManifest(rec.manifest);
     if (!s) {
@@ -412,6 +693,13 @@ Status LogDirectory::Open(const SharedLogConfig& config,
     recovery = std::move(rec);
     out.reset(new LogDirectory(std::move(impl)));
     return Status::OK();
+}
+
+std::unique_ptr<Scanner> LogDirectory::Scan(LSN from, LSN bound) const {
+    std::unique_ptr<Scanner> scan(new Scanner(std::make_unique<Scanner::Impl>(
+            impl->config.FS, impl->dir, impl->geometry, from, bound)));
+    scan->impl->advance();
+    return scan;
 }
 
 Status LogDirectory::Write(LSN lsn, Slice bytes) {

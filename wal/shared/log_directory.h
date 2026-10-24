@@ -32,6 +32,49 @@
 
 namespace magma::shared_log {
 
+// A cursor over the physical records in [from, bound), in LSN order. Read
+// only: it opens its own handles and never touches log state, so it is safe
+// on a live log concurrently with appends when bound <= Durable(). Created
+// by LogDirectory::Scan.
+//
+// Where the writer's placement rule allows a gap the cursor skips it (chunk
+// padding, the unused end of a segment). Anything else ends the scan with
+// a RecoveryStop. For recovery that is the tail; for a reader bounded by
+// Durable() it means the bytes below the bound are not what the writer
+// left, which the reader reports.
+class Scanner {
+public:
+    ~Scanner();
+    Scanner(const Scanner&) = delete;
+    Scanner& operator=(const Scanner&) = delete;
+
+    bool Valid() const;
+    void Next();
+    // The record under the cursor. Payload is valid until Next().
+    const RecordHeader& Header() const;
+    Slice Payload() const;
+    LSN Begin() const;
+    LSN End() const;
+
+    // Non-OK after an IO error or a corrupt segment header; the scan ends.
+    Status GetStatus() const;
+    // End of the last valid record seen; `from` if none.
+    LSN Tail() const;
+    // The scan ended at `bound` with everything below it intact.
+    bool ReachedBound() const;
+    // Why the scan ended, when it ended early. EmptyLog if no segment held
+    // the start position.
+    RecoveryStop Stop() const;
+    // Highest epoch among the records seen.
+    uint32_t MaxEpoch() const;
+
+private:
+    friend class LogDirectory;
+    struct Impl;
+    explicit Scanner(std::unique_ptr<Impl> impl);
+    std::unique_ptr<Impl> impl;
+};
+
 class LogDirectory {
 public:
     struct Recovery {
@@ -45,7 +88,9 @@ public:
     };
 
     // Creates the directory if needed, validates segment headers against
-    // the config, scans for the tail, and bumps and persists the epoch.
+    // the config, scans for the tail, zeroes the rest of the tail's block
+    // (a torn chunk's leftovers would otherwise read as a torn record in
+    // front of this life's data), and bumps and persists the epoch.
     static Status Open(const SharedLogConfig& config,
                        std::unique_ptr<LogDirectory>& out,
                        Recovery& recovery);
@@ -64,6 +109,11 @@ public:
     // directory fsync). The epoch is the directory's; the caller's is
     // ignored.
     Status SaveManifest(const Manifest& manifest);
+
+    // Positions a cursor at `from`, which must be a record boundary or a
+    // segment's first record position, bounded by `bound` (InvalidLSN for
+    // no bound).
+    std::unique_ptr<Scanner> Scan(LSN from, LSN bound) const;
 
     // Oldest LSN that may still hold a record on disk.
     LSN Start() const;

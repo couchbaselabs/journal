@@ -176,6 +176,9 @@ struct Manifest {
     uint32_t epoch{0};
     uint32_t nextStreamId{0}; // ids are never reused
     std::vector<ManifestStream> streams;
+    // Not persisted. Orders snapshots taken by the writer: a reclaim queued
+    // on the maintenance thread must not overwrite a newer registration.
+    uint64_t version{0};
 };
 
 // Text, one stream per line, crc32c trailer: small, rewritten rarely, and

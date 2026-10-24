@@ -14,6 +14,7 @@
 #include <filesystem>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace magma::shared_log::test {
@@ -57,6 +58,18 @@ protected:
     void setWrite(decltype(TestFileCallback::Write) fn) {
         std::lock_guard<std::mutex> lk(ops->callbackMutex);
         ops->Write = std::move(fn);
+    }
+    template <class Pred>
+    bool waitFor(Pred pred,
+                 std::chrono::milliseconds limit = std::chrono::seconds(5)) {
+        auto deadline = std::chrono::steady_clock::now() + limit;
+        while (!pred()) {
+            if (std::chrono::steady_clock::now() > deadline) {
+                return false;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        return true;
     }
     std::string manifestPath() const {
         return dir + "/MANIFEST";

@@ -19,17 +19,6 @@ protected:
         EXPECT_TRUE(s) << s.String();
         return d;
     }
-    template <class Pred>
-    bool waitFor(Pred pred, std::chrono::milliseconds limit = 5s) {
-        auto deadline = std::chrono::steady_clock::now() + limit;
-        while (!pred()) {
-            if (std::chrono::steady_clock::now() > deadline) {
-                return false;
-            }
-            std::this_thread::sleep_for(1ms);
-        }
-        return true;
-    }
     SharedLogStats stats(const LogDirectory& d) {
         SharedLogStats s;
         d.AddStats(s);

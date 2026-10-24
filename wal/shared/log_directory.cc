@@ -355,6 +355,7 @@ struct LogDirectory::Impl {
     std::atomic<uint64_t> startSeg{0};
 
     std::mutex manifestMutex;
+    uint64_t savedVersion{0}; // guarded by manifestMutex
 
     // Reclaimed segments parked for reuse, oldest first. Renaming one into
     // place is far cheaper than allocating and prewriting a fresh file.
@@ -554,6 +555,11 @@ Status LogDirectory::Impl::loadManifest(Manifest& out) const {
 
 Status LogDirectory::Impl::saveManifest(const Manifest& manifest) {
     std::lock_guard<std::mutex> lk(manifestMutex);
+    // A newer manifest is already durable. It justifies any reclaim the
+    // older one did: keepFrom only rises and new streams pin at Durable().
+    if (manifest.version < savedVersion) {
+        return Status::OK();
+    }
     Manifest m = manifest;
     m.epoch = epoch;
     const std::string bytes = EncodeManifest(m);
@@ -577,7 +583,11 @@ Status LogDirectory::Impl::saveManifest(const Manifest& manifest) {
     if (!s) {
         return s;
     }
-    return dirHandle->Sync();
+    s = dirHandle->Sync();
+    if (s) {
+        savedVersion = manifest.version;
+    }
+    return s;
 }
 
 int LogDirectory::Impl::writeFlags() const {

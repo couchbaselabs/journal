@@ -244,3 +244,40 @@ TEST_F(SharedLogTest, ManyStreamsAndIdsNeverReused) {
     EXPECT_EQ(300u, m.streams.size());
     EXPECT_EQ(300u, m.nextStreamId);
 }
+
+TEST_F(SharedLogTest, QueuedReclaimDoesNotUndoANewerRegistration) {
+    std::shared_ptr<SharedLog> log;
+    ASSERT_TRUE(SharedLog::Open(config, log));
+    std::unique_ptr<Stream> a;
+    ASSERT_TRUE(log->OpenStream("A", a));
+    const std::string rec(1000, 'x');
+    const uint64_t segment = config.SegmentSize;
+    LSN end = 0;
+    auto appendUntil = [&](LSN target) {
+        while (log->Durable() < target) {
+            ASSERT_TRUE(a->Append(Slice(rec), end));
+            ASSERT_TRUE(a->WaitDurable(end));
+        }
+    };
+    appendUntil(segment + 64 * 1024);
+    // Hold the maintenance thread inside the next segment's header write,
+    // so the reclaim Trim queues runs after OpenStream has saved.
+    setWrite([](BasicFile* f, int64_t off, const char* src, size_t len) {
+        if (off == 0 && len == BlockSize) {
+            std::this_thread::sleep_for(1500ms);
+        }
+        return ErrInjectionOps::TestWrite(f, off, src, len);
+    });
+    appendUntil(segment + segment / 4 + 128 * 1024);
+    std::this_thread::sleep_for(200ms);
+    a->Trim(a->Tail());
+    std::unique_ptr<Stream> b;
+    ASSERT_TRUE(log->OpenStream("B", b));
+    ASSERT_TRUE(waitFor([&] { return log->Start() > segment; }));
+
+    Manifest m;
+    ASSERT_TRUE(DecodeManifest(readFile(manifestPath(), 0, 4096), m));
+    EXPECT_EQ(2u, m.nextStreamId);
+    ASSERT_EQ(2u, m.streams.size()) << "B survived the reclaim";
+    EXPECT_EQ("B", m.streams[1].name);
+}

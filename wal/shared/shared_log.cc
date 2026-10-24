@@ -41,6 +41,7 @@ struct SharedLog::Impl {
     std::map<uint32_t, std::unique_ptr<StreamEntry>> streams;
     std::map<std::string, StreamEntry*, std::less<>> byName;
     uint32_t nextStreamId{0};
+    uint64_t manifestVersion{0}; // guarded by streamMutex
 
     std::vector<std::thread> flushers;
     std::atomic<bool> stopping{false};
@@ -117,8 +118,10 @@ struct SharedLog::Impl {
         }
     }
 
-    Manifest snapshot() const {
+    // Caller holds streamMutex, or is the destructor with no streams left.
+    Manifest snapshot() {
         Manifest m;
+        m.version = ++manifestVersion;
         m.nextStreamId = nextStreamId;
         for (const auto& [id, e] : streams) {
             m.streams.push_back(

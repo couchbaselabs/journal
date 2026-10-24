@@ -7,8 +7,10 @@ merging it into magma means deleting these copies, not editing includes.
 The rule for every vendored file: it is a strict subset of magma's file at
 the same path, with identical signatures for what remains. Members the log
 does not use are removed. Nothing is renamed, reordered, or reformatted, so a
-`diff` against a magma checkout shows only deletions. Each file's header
-comment lists what was removed.
+`diff` against a magma checkout shows deletions, plus the few lines where a
+call into a library that is not here (folly, fmt, platform, cb::io) is
+replaced by its std equivalent. Each file's header comment lists what was
+removed.
 
 Two exceptions, both forced by dependencies that do not exist here:
 

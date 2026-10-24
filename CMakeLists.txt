@@ -27,6 +27,10 @@ enable_testing()
 # "include/libmagma/status.h" and "wal/shared/format.h" verbatim.
 add_library(shared_log STATIC
     util/common.cc
+    util/file/directory.cc
+    util/file/file_impl_default.cc
+    util/file/file_impl_linux.cc
+    util/file/file_system.cc
     util/status.cc)
 target_include_directories(shared_log PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(shared_log PUBLIC Threads::Threads)
@@ -38,3 +42,4 @@ function(shared_log_test name source)
 endfunction()
 
 shared_log_test(status_test tests/status_test.cc)
+shared_log_test(file_test tests/file_test.cc)

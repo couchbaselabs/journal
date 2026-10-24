@@ -591,8 +591,17 @@ Status LogDirectory::Impl::buildSegment(uint64_t id, bool prewrite) {
         }
     }
     auto f = config.FS.MakeFile(tmp);
-    Status s = f->Open(reused ? File::ReadWrite | File::Create
-                              : File::ReadWrite | File::Create | File::Trunc);
+    // Through the same direct handle the chunk writes use: a buffered
+    // prewrite leaves the whole segment in the page cache, and every later
+    // O_DIRECT write pays to invalidate its range.
+    int flags = File::ReadWrite | File::Create;
+    if (!reused) {
+        flags |= File::Trunc;
+    }
+    if (config.UseDirectIO) {
+        flags |= File::DirectIO;
+    }
+    Status s = f->Open(flags);
     if (!s) {
         return s;
     }

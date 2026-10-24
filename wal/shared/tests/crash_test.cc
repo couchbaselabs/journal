@@ -167,7 +167,12 @@ void childMain(const SharedLogConfig& config, Shared& shared, unsigned seed) {
                 shared.childError = 5;
                 return;
             }
-            uint64_t seq = last == NoSeq ? 0 : last + 1;
+            // A stream whose records were all trimmed away continues past
+            // its trim point, so seqs stay unique across lives.
+            const uint64_t trimmed = shared.trimmedTo[i].load();
+            uint64_t seq = last != NoSeq      ? last + 1
+                           : trimmed != NoSeq ? trimmed + 1
+                                              : 0;
             for (;;) {
                 size_t size = rng() % 100 == 0 ? 70000 + rng() % 60000
                                                : 16 + rng() % 3000;
@@ -281,23 +286,28 @@ TEST_F(CrashTest, EveryAcknowledgedRecordSurvivesARandomCrash) {
             }
             const uint64_t first = seen.empty() ? NoSeq : seen.front().seq;
             const uint64_t last = seen.empty() ? NoSeq : seen.back().seq;
-            const uint64_t acked = shared->acked[i].load();
-            if (acked != NoSeq) {
-                ASSERT_NE(NoSeq, last) << "iteration " << iter;
-                ASSERT_GE(last, acked)
-                        << "iteration " << iter << " stream " << i;
-                ackedBefore[i] = acked;
-            } else if (ackedBefore.count(i)) {
-                ASSERT_GE(last, ackedBefore[i]) << "earlier life's acks";
-            }
             const uint64_t trimmed = shared->trimmedTo[i].load();
+            if (shared->acked[i].load() != NoSeq) {
+                ackedBefore[i] = shared->acked[i].load();
+            }
+            if (ackedBefore.count(i)) {
+                const uint64_t acked = ackedBefore[i];
+                if (last == NoSeq) {
+                    ASSERT_TRUE(trimmed != NoSeq && acked <= trimmed)
+                            << "acknowledged records gone without a trim, "
+                            << "iteration " << iter << " stream " << i;
+                } else {
+                    ASSERT_GE(last, acked)
+                            << "iteration " << iter << " stream " << i;
+                }
+            }
             if (trimmed != NoSeq && last != NoSeq) {
                 ASSERT_LE(first, trimmed + 1) << "lost records past a trim";
             }
             // Unacknowledged records may or may not be there, but never
             // more than were appended.
             const uint64_t appended = shared->appended[i].load();
-            if (appended != NoSeq) {
+            if (appended != NoSeq && last != NoSeq) {
                 ASSERT_LE(last, appended);
             }
         }

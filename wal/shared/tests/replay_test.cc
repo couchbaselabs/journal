@@ -297,7 +297,11 @@ TEST_F(ReplayTest, ClosedStreamStaysPinnedUntilDropped) {
     EXPECT_EQ(SegmentHeaderSize, log->Start()) << "closed b pins";
 
     ASSERT_TRUE(log->DropStream("b"));
-    ASSERT_TRUE(waitFor([&] { return log->Start() > SegmentHeaderSize; }));
+    // Reclaim runs segment by segment; a reader opened midway sees NotFound.
+    ASSERT_TRUE(waitFor([&] {
+        return geometry().SegmentOf(log->Start()) ==
+               geometry().SegmentOf(log->Durable() - 1);
+    }));
 
     // The name is free; its new owner has a fresh id and sees nothing old.
     auto b = stream(*log, "b");

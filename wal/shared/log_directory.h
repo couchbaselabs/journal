@@ -95,20 +95,29 @@ public:
                        std::unique_ptr<LogDirectory>& out,
                        Recovery& recovery);
 
-    // Closes files. Callers must not be inside Write.
+    // Stops the maintenance thread (abandoning a queued reclaim) and closes
+    // files. Callers must not be inside Write.
     ~LogDirectory();
     LogDirectory(const LogDirectory&) = delete;
     LogDirectory& operator=(const LogDirectory&) = delete;
 
     // Writes bytes at lsn and returns once they are durable per
     // config.Durability. bytes: BlockSize multiple, aligned, within one
-    // segment. Safe to call concurrently for disjoint ranges.
+    // segment. Safe to call concurrently for disjoint ranges. Asks the
+    // maintenance thread for the next segment once this one is a quarter
+    // used.
     Status Write(LSN lsn, Slice bytes);
 
     // Atomically and durably replaces the manifest (tmp, fsync, rename,
     // directory fsync). The epoch is the directory's; the caller's is
     // ignored.
     Status SaveManifest(const Manifest& manifest);
+
+    // Asynchronously: persist `snapshot`, then reclaim every segment wholly
+    // below keepFrom (park for reuse up to MaxRecycledSegments, else
+    // unlink). Failures are counted and retried by the next call. A newer
+    // request replaces a queued one.
+    void Reclaim(LSN keepFrom, Manifest snapshot);
 
     // Positions a cursor at `from`, which must be a record boundary or a
     // segment's first record position, bounded by `bound` (InvalidLSN for

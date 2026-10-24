@@ -10,6 +10,7 @@
 #include <filesystem>
 #include <map>
 #include <mutex>
+#include <thread>
 #include <vector>
 
 namespace magma::shared_log {
@@ -322,6 +323,22 @@ struct LogDirectory::Impl {
 
     std::mutex manifestMutex;
 
+    // Reclaimed segments parked for reuse, oldest first. Renaming one into
+    // place is far cheaper than allocating and prewriting a fresh file.
+    std::mutex poolMutex;
+    std::vector<std::string> recyclePool;
+
+    // Maintenance thread. Writers post a segment to prepare; Trim posts a
+    // reclaim. Both are single slots: the newest request wins.
+    std::thread maintenance;
+    std::atomic<bool> stopping{false};
+    std::atomic<uint64_t> wake{0};
+    std::atomic<uint64_t> wantSegment{InvalidLSN};
+    std::mutex reclaimMutex;
+    bool reclaimPending{false};
+    LSN reclaimKeepFrom{0};
+    Manifest reclaimSnapshot;
+
     alignas(64) std::atomic<uint64_t> nSegmentsCreated{0};
     std::atomic<uint64_t> nSegmentsRecycled{0};
     std::atomic<uint64_t> nSegmentsReclaimed{0};
@@ -382,6 +399,11 @@ struct LogDirectory::Impl {
     Status buildSegment(uint64_t id, bool prewrite);
     Status writeHandle(uint64_t id, File*& out);
     int writeFlags() const;
+
+    void requestSegment(uint64_t id);
+    void notifyMaintenance();
+    void maintenanceLoop();
+    Status reclaim(LSN keepFrom, const Manifest& snapshot);
 };
 
 Status LogDirectory::Impl::list(Listing& out) const {
@@ -513,8 +535,26 @@ int LogDirectory::Impl::writeFlags() const {
 
 Status LogDirectory::Impl::buildSegment(uint64_t id, bool prewrite) {
     const std::string tmp = preparePath(id);
+    std::string spare;
+    {
+        std::lock_guard<std::mutex> pl(poolMutex);
+        if (!recyclePool.empty()) {
+            spare = recyclePool.front();
+            recyclePool.erase(recyclePool.begin());
+        }
+    }
+    bool reused = false;
+    if (!spare.empty()) {
+        Status s = config.FS.Rename(spare, tmp);
+        if (s) {
+            reused = true;
+        } else if (s.ErrorCode() != Status::NotFound) {
+            return s;
+        }
+    }
     auto f = config.FS.MakeFile(tmp);
-    Status s = f->Open(File::ReadWrite | File::Create | File::Trunc);
+    Status s = f->Open(reused ? File::ReadWrite | File::Create
+                              : File::ReadWrite | File::Create | File::Trunc);
     if (!s) {
         return s;
     }
@@ -522,7 +562,7 @@ Status LogDirectory::Impl::buildSegment(uint64_t id, bool prewrite) {
     if (!s && s.ErrorCode() != Status::Invalid) {
         return s;
     }
-    if (prewrite && config.PrewriteSegments) {
+    if (!reused && prewrite && config.PrewriteSegments) {
         // Convert the extents now, sequentially, so no commit has to:
         // every sync into an unwritten extent is a filesystem journal
         // transaction otherwise.
@@ -561,7 +601,8 @@ Status LogDirectory::Impl::buildSegment(uint64_t id, bool prewrite) {
     if (!s) {
         return s;
     }
-    nSegmentsCreated.fetch_add(1, std::memory_order_relaxed);
+    (reused ? nSegmentsRecycled : nSegmentsCreated)
+            .fetch_add(1, std::memory_order_relaxed);
     return Status::OK();
 }
 
@@ -612,10 +653,122 @@ Status LogDirectory::Impl::writeHandle(uint64_t id, File*& out) {
     return Status::OK();
 }
 
+void LogDirectory::Impl::notifyMaintenance() {
+    wake.fetch_add(1, std::memory_order_release);
+    wake.notify_one();
+}
+
+void LogDirectory::Impl::requestSegment(uint64_t id) {
+    {
+        std::lock_guard<std::mutex> fl(filesMutex);
+        if (files.count(id)) {
+            return;
+        }
+    }
+    if (wantSegment.exchange(id, std::memory_order_acq_rel) != id) {
+        notifyMaintenance();
+    }
+}
+
+void LogDirectory::Impl::maintenanceLoop() {
+    for (;;) {
+        const uint64_t seen = wake.load(std::memory_order_acquire);
+        if (stopping.load(std::memory_order_acquire)) {
+            return;
+        }
+        bool worked = false;
+        const uint64_t want =
+                wantSegment.exchange(InvalidLSN, std::memory_order_acq_rel);
+        if (want != InvalidLSN) {
+            // A failure here is not lost: the writer's inline path repeats
+            // the attempt and reports it.
+            (void)prepareSegment(want, true);
+            worked = true;
+        }
+        bool pending = false;
+        LSN keepFrom = 0;
+        Manifest snapshot;
+        {
+            std::lock_guard<std::mutex> rl(reclaimMutex);
+            pending = reclaimPending;
+            if (pending) {
+                reclaimPending = false;
+                keepFrom = reclaimKeepFrom;
+                snapshot = std::move(reclaimSnapshot);
+            }
+        }
+        if (pending) {
+            if (!reclaim(keepFrom, snapshot)) {
+                nReclaimErrors.fetch_add(1, std::memory_order_relaxed);
+            }
+            worked = true;
+        }
+        if (!worked) {
+            wake.wait(seen, std::memory_order_acquire);
+        }
+    }
+}
+
+Status LogDirectory::Impl::reclaim(LSN keepFrom, const Manifest& snapshot) {
+    // The manifest that justifies the deletion goes first: a restart must
+    // never find a stream pinning a segment that is gone.
+    Status s = saveManifest(snapshot);
+    if (!s) {
+        return s;
+    }
+    const uint64_t limit = geometry.SegmentOf(keepFrom);
+    bool removed = false;
+    for (uint64_t id = startSeg.load(std::memory_order_acquire); id < limit;
+         id++) {
+        {
+            std::lock_guard<std::mutex> fl(filesMutex);
+            files.erase(id);
+        }
+        const std::string live = segmentPath(id);
+        bool present = false;
+        s = exists(live, present);
+        if (!s) {
+            return s;
+        }
+        if (present) {
+            bool parked = false;
+            {
+                std::lock_guard<std::mutex> pl(poolMutex);
+                if (recyclePool.size() < config.MaxRecycledSegments) {
+                    const std::string spare =
+                            path("recycle-" + std::to_string(id) + ".wal");
+                    s = config.FS.Rename(live, spare);
+                    if (!s) {
+                        return s;
+                    }
+                    recyclePool.push_back(spare);
+                    parked = true;
+                }
+            }
+            if (!parked) {
+                s = config.FS.RemoveAll(live, true);
+                if (!s) {
+                    return s;
+                }
+            }
+            nSegmentsReclaimed.fetch_add(1, std::memory_order_relaxed);
+            removed = true;
+        }
+        startSeg.store(id + 1, std::memory_order_release);
+    }
+    return removed ? dirHandle->Sync() : Status::OK();
+}
+
 LogDirectory::LogDirectory(std::unique_ptr<Impl> impl) : impl(std::move(impl)) {
 }
 
-LogDirectory::~LogDirectory() = default;
+LogDirectory::~LogDirectory() {
+    impl->stopping.store(true, std::memory_order_release);
+    impl->notifyMaintenance();
+    if (impl->maintenance.joinable()) {
+        impl->maintenance.join();
+    }
+}
 
 Status LogDirectory::Open(const SharedLogConfig& config,
                           std::unique_ptr<LogDirectory>& out,
@@ -689,10 +842,27 @@ Status LogDirectory::Open(const SharedLogConfig& config,
                               impl->geometry.NextChunkBase(rec.tail))
                     : listing.live.front(),
             std::memory_order_release);
+    impl->recyclePool = std::move(listing.recycle);
+
+    Impl* d = impl.get();
+    d->maintenance = std::thread([d] { d->maintenanceLoop(); });
+    d->requestSegment(
+            d->geometry.SegmentOf(d->geometry.NextChunkBase(rec.tail)));
 
     recovery = std::move(rec);
     out.reset(new LogDirectory(std::move(impl)));
     return Status::OK();
+}
+
+void LogDirectory::Reclaim(LSN keepFrom, Manifest snapshot) {
+    Impl& d = *impl;
+    {
+        std::lock_guard<std::mutex> rl(d.reclaimMutex);
+        d.reclaimPending = true;
+        d.reclaimKeepFrom = keepFrom;
+        d.reclaimSnapshot = std::move(snapshot);
+    }
+    d.notifyMaintenance();
 }
 
 std::unique_ptr<Scanner> LogDirectory::Scan(LSN from, LSN bound) const {
@@ -728,6 +898,12 @@ Status LogDirectory::Write(LSN lsn, Slice bytes) {
     d.nChunkWrites.fetch_add(1, std::memory_order_relaxed);
     d.nWriteBytes.fetch_add(bytes.Len(), std::memory_order_relaxed);
     d.nSyncs.fetch_add(1, std::memory_order_relaxed);
+
+    // Segment creation is milliseconds of metadata work; done inline it
+    // would stall every writer on the log.
+    if (off > d.config.SegmentSize / 4) {
+        d.requestSegment(segId + 1);
+    }
     return Status::OK();
 }
 

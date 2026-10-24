@@ -142,12 +142,9 @@ TEST_F(ScannerTest, ContinuesIntoTheNextSegmentAndStopsAtAMissingOne) {
     ASSERT_TRUE(d->Write(base, chunk(base, {"tail of 0"}, 1, want, end)));
     LSN next = geometry().NextChunkBase(end);
     ASSERT_EQ(geometry().SegmentStart(1) + SegmentHeaderSize, next);
+    ASSERT_TRUE(d->Write(next, chunk(next, {"head of 1"}, 1, want, end)));
 
     std::unique_ptr<Scanner> s;
-    expectSame(want, scanAll(*d, base, InvalidLSN, &s));
-    EXPECT_EQ(RecoveryStop::SegmentGap, s->Stop());
-
-    ASSERT_TRUE(d->Write(next, chunk(next, {"head of 1"}, 1, want, end)));
     expectSame(want, scanAll(*d, base, InvalidLSN, &s));
     EXPECT_EQ(RecoveryStop::Unwritten, s->Stop());
     EXPECT_EQ(end, s->Tail());
@@ -155,6 +152,12 @@ TEST_F(ScannerTest, ContinuesIntoTheNextSegmentAndStopsAtAMissingOne) {
     // From the unused tail of segment 0 the scan rolls straight over.
     expectSame({want[1]},
                scanAll(*d, AlignUp(want[0].end, BlockSize), InvalidLSN));
+
+    // With segment 1 gone the log ends at the roll.
+    std::filesystem::remove(segmentPath(1));
+    expectSame({want[0]}, scanAll(*d, base, InvalidLSN, &s));
+    EXPECT_EQ(RecoveryStop::SegmentGap, s->Stop());
+    EXPECT_EQ(want[0].end, s->Tail());
 }
 
 TEST_F(ScannerTest, TornChunkWriteStopsAtTheTornRecord) {

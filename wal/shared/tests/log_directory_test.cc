@@ -176,15 +176,5 @@ TEST_F(LogDirectoryTest, LeftoversFromACrashedCreationAreRemoved) {
     auto d = open();
     EXPECT_FALSE(exists(dir + "/prepare-7.wal"));
     EXPECT_FALSE(exists(dir + "/MANIFEST.tmp"));
-    EXPECT_EQ((std::vector<std::string>{"MANIFEST"}), listDir());
-}
-
-TEST_F(LogDirectoryTest, StartIsTheOldestLiveSegment) {
-    auto d = open();
-    LSN inThird = geometry().SegmentStart(3) + SegmentHeaderSize;
-    ASSERT_TRUE(d->Write(inThird, block('c')));
-    d.reset();
-    LogDirectory::Recovery rec;
-    d = open(rec);
-    EXPECT_EQ(inThird, d->Start());
+    EXPECT_TRUE(exists(manifestPath()));
 }

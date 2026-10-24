@@ -222,9 +222,15 @@ int main(int argc, char** argv) {
         trimmer = std::thread([&] {
             const LSN lag = a.trimLagMB << 20;
             while (!stop.load(std::memory_order_relaxed)) {
+                // Against the log's tail, not each stream's own: a stream
+                // with fewer writers than streams has no tail of its own
+                // and would otherwise pin every segment.
+                LSN tail = 0;
                 for (auto& st : streams) {
-                    const LSN tail = st->Tail();
-                    if (tail > lag) {
+                    tail = std::max(tail, st->Tail());
+                }
+                if (tail > lag) {
+                    for (auto& st : streams) {
                         st->Trim(tail - lag);
                     }
                 }

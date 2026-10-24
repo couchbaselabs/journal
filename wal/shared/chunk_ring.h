@@ -154,11 +154,16 @@ private:
     const uint32_t epoch;
 
     std::unique_ptr<Chunk[]> chunks;
+    // Read by every append and wait, set once: it lives with the constants
+    // above, away from every word that is written per append or per chunk.
+    std::atomic<bool> failed{false};
+
+    // Read by every append, written once per rotation.
     alignas(64) std::atomic<uint64_t> activeGen{0};
 
     // Guards only the choice of the next generation to claim; the write
     // itself runs outside it so up to maxInFlight writes overlap.
-    std::mutex claimMutex;
+    alignas(64) std::mutex claimMutex;
     std::atomic<uint64_t> claimGen{0}; // advanced under claimMutex
     std::atomic<uint32_t> inFlight{0};
     alignas(64) std::atomic<uint64_t> publishGen{0};
@@ -166,8 +171,7 @@ private:
 
     alignas(64) std::atomic<LSN> durable{0};
     alignas(64) mutable std::atomic<uint32_t> sleepers{0}; // in WaitDurable
-    std::atomic<bool> failed{false};
-    mutable std::mutex failureMutex;
+    alignas(64) mutable std::mutex failureMutex;
     Status failure; // guarded by failureMutex; set once
 
     struct Counters; // relaxed atomics, cache-line separated

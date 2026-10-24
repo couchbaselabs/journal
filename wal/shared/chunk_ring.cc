@@ -43,13 +43,14 @@ struct alignas(64) ChunkRing::Chunk {
     // drain, so a writer that pins late always sees the mismatch.
     alignas(64) std::atomic<uint64_t> gen{0};
     // Bumped by every publish of this slot, success or failure. Waiters
-    // for an LSN in the chunk sleep on it.
+    // for an LSN in the chunk sleep on it, and each one counts itself in
+    // and out, so nothing read per append shares this line.
     alignas(64) WakeWord published;
 
     // Written only by the closer (or the constructor) before the chunk is
     // made active; read by writers and the flusher after that. A waiter
     // reads base without a pin, so it is atomic against the next rotate.
-    std::atomic<LSN> base{0};
+    alignas(64) std::atomic<LSN> base{0};
     uint64_t end{0};
     Clock::time_point activated;
     std::byte* data{nullptr};

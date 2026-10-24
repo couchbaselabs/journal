@@ -1,10 +1,10 @@
 # SharedLog
 
-One write-ahead log shared by every magma instance in a process. Each
-instance owns a `Stream`, named by an id the caller supplies (magma uses the
-kvstore id). Appends from all streams land in one ring of
-in-memory chunks with a single atomic reservation, one device write makes
-every append in a chunk durable, and durability is published in LSN order.
+One write-ahead log per magma instance, shared by its kvstores. Each kvstore
+owns a `Stream` whose id is the kvstore id. Appends from all streams land in
+one ring of in-memory chunks with a single atomic reservation, one device
+write makes every append in a chunk durable, and durability is published in
+LSN order.
 
 `shared_log.h` is the only public header. The rest of this directory is
 internal and moves into magma as `magma/wal/shared/` unchanged.
@@ -20,18 +20,13 @@ Status s = SharedLog::Open(cfg, log);          // recovers, starts threads
 std::unique_ptr<Stream> stream;
 s = log->OpenStream(17, stream);               // the caller's id; not stored
 
-std::unique_ptr<LogReader> reader;             // recovery
-s = stream->NewReader(checkpointLsn, reader);
-for (; reader->Valid(); reader->Next()) {
-    apply(reader->Begin(), reader->End(), reader->Payload());
-}
-s = reader->GetStatus();
-
-s = log->NewReader(oldestCheckpoint, reader);  // every stream, one scan
+std::unique_ptr<LogReader> reader;             // recovery: every stream, one scan
+s = log->NewReader(oldestCheckpoint, reader);
 for (; reader->Valid(); reader->Next()) {
     route(reader->StreamId(), reader->Begin(), reader->Payload());
     checkpoint(reader->ResumeFrom(), reader->End()); // tailing: see Reading
 }
+s = reader->GetStatus();
 
 LSN end;
 s = stream->Append(Slice(batch), end);         // wait-free reservation
@@ -166,13 +161,15 @@ their extents written and each sync cheap.
 
 ## Reading
 
-`Stream::NewReader(from)` yields this stream's logical records with
-`begin >= from`, fragments reassembled, bounded by the `Durable()` observed
-at creation. `SharedLog::NewReader(from)` yields every stream's records the
-same way in one scan, each tagged with `StreamId()`; pads are skipped. Both
-are read-only and safe concurrently with appends. `from` below `Start()` is `NotFound`.
-A reader that meets a stop rule below its bound reports `Corruption`, or
-`NotFound` if the segment was reclaimed under it.
+`SharedLog::NewReader(from)` yields every stream's logical records with
+`begin >= from` in one scan, fragments reassembled, each tagged with
+`StreamId()` and bounded by the `Durable()` observed at creation. The caller
+routes by id and skips what it does not need. Pads are skipped. A reader is
+read-only and safe concurrently with appends. `from` below `Start()` is
+`NotFound` and one that is not a record boundary or is past `Durable()` is
+`Invalid`. A reader that meets a stop rule below its bound reports
+`Corruption`, or `NotFound` if the segment was reclaimed under it. Fragments
+interleave across streams, so reassembly is keyed by `(StreamId, TxnSeq)`.
 
 Records come in `End()` order while the fragments of different records
 interleave, so a reader restarted at the last `End()` silently loses a

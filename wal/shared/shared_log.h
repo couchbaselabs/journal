@@ -1,7 +1,7 @@
-// SharedLog: one write-ahead log shared by many magma instances in a process.
+// SharedLog: one write-ahead log per magma instance, shared by its kvstores.
 //
-// Each instance owns a Stream, named by an id the caller supplies. Appends from
-// every stream land in one ring of in-memory chunks with a single atomic
+// Each kvstore owns a Stream whose id is the kvstore id. Appends from every
+// stream land in one ring of in-memory chunks with a single atomic
 // reservation, and one device write makes every append in that chunk durable
 // (group commit). Durability is published strictly in LSN order, so Durable()
 // >= x means every byte below x is on disk.
@@ -162,13 +162,6 @@ public:
     // error instead of pretending the data is safe.
     Status WaitDurable(LSN lsn) const;
 
-    // A reader over this stream's records with begin >= from, in LSN order,
-    // bounded by the Durable() observed here. `from` is an End returned by
-    // Append or a reader, or Start(). NotFound when from < Start(): those
-    // records were reclaimed. Invalid when from is not a record boundary
-    // or is past Durable().
-    Status NewReader(LSN from, std::unique_ptr<LogReader>& out) const;
-
 private:
     friend class SharedLog;
     Stream(std::shared_ptr<SharedLog> log,
@@ -180,9 +173,9 @@ private:
     std::unique_ptr<shared_log::StreamEntry> entry;
 };
 
-// Pull cursor over logical records, fragments reassembled: one stream's
-// (Stream::NewReader) or every stream's (SharedLog::NewReader). Records
-// come in LSN order of their End(), where a fragmented record completes.
+// Pull cursor over every stream's logical records, fragments reassembled
+// (SharedLog::NewReader). Records come in LSN order of their End(), where a
+// fragmented record completes.
 // Read-only: it never changes log state, and it is safe while other threads
 // append. Holds the log alive.
 class LogReader {
@@ -248,8 +241,10 @@ public:
 
     // A reader over every stream's records with begin >= from, in LSN
     // order, bounded by the Durable() observed here: one scan recovers any
-    // number of streams, each record tagged with StreamId(). The rules for
-    // `from` are those of Stream::NewReader.
+    // number of streams, each record tagged with StreamId(). `from` is an
+    // End returned by Append or a reader, or Start(). NotFound when
+    // from < Start(): those records were reclaimed. Invalid when from is
+    // not a record boundary or is past Durable().
     Status NewReader(LSN from, std::unique_ptr<LogReader>& out) const;
 
     // The caller needs nothing below keepFrom: with many streams that is

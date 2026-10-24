@@ -55,16 +55,20 @@ protected:
 
     // Every record of `s` from Start() must be exactly the acked set, in
     // LSN order, with the payload and End that Append reported.
-    void verify(SharedLog& log, Stream& s, const std::vector<Acked>& acked) {
+    void verify(SharedLog& log, uint32_t id, const std::vector<Acked>& acked) {
         std::map<LSN, Acked> byEnd;
         for (auto& a : acked) {
             byEnd[a.end] = a;
         }
         std::unique_ptr<LogReader> r;
-        ASSERT_TRUE(s.NewReader(log.Start(), r));
+        ASSERT_TRUE(log.NewReader(log.Start(), r));
         size_t n = 0;
         LSN prev = 0;
-        for (; r->Valid(); r->Next(), n++) {
+        for (; r->Valid(); r->Next()) {
+            if (r->StreamId() != id) {
+                continue;
+            }
+            n++;
             auto it = byEnd.find(r->End());
             ASSERT_NE(byEnd.end(), it)
                     << "unexpected record ending at " << r->End();
@@ -127,7 +131,7 @@ TEST_F(StressTest, SixtyFourWritersEightStreamsReplayAndVerify) {
         dst.insert(dst.end(), acked[t].begin(), acked[t].end());
     }
     for (int i = 0; i < Streams; i++) {
-        verify(*log, *streams[i], perStream[i]);
+        verify(*log, i, perStream[i]);
     }
     auto st = log->GetStats();
     EXPECT_GE(st.NAppends, uint64_t(Streams * ThreadsPerStream * Appends))
@@ -139,9 +143,7 @@ TEST_F(StressTest, SixtyFourWritersEightStreamsReplayAndVerify) {
     log = open();
     EXPECT_EQ(st.Durable, log->GetStats().RecoveredTail);
     for (int i = 0; i < Streams; i++) {
-        std::unique_ptr<Stream> s;
-        ASSERT_TRUE(log->OpenStream(i, s));
-        verify(*log, *s, perStream[i]);
+        verify(*log, i, perStream[i]);
     }
     ASSERT_TRUE(log->Trim(log->Durable()));
     for (int i = 0; i < 5000 && log->Start() == SegmentHeaderSize; i++) {

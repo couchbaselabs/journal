@@ -63,17 +63,24 @@ protected:
         }
         return out;
     }
-    std::vector<Rec> readAll(const Stream& s,
-                             LSN from,
-                             Status* status = nullptr) {
-        std::unique_ptr<LogReader> r;
-        return collect(s.NewReader(from, r), r, status);
-    }
     std::vector<Rec> readLog(const SharedLog& log,
                              LSN from,
                              Status* status = nullptr) {
         std::unique_ptr<LogReader> r;
         return collect(log.NewReader(from, r), r, status);
+    }
+    // One stream's records, as the log reader yields them.
+    std::vector<Rec> readStream(const SharedLog& log,
+                                uint32_t id,
+                                LSN from,
+                                Status* status = nullptr) {
+        std::vector<Rec> out;
+        for (Rec& r : readLog(log, from, status)) {
+            if (r.stream == id) {
+                out.push_back(std::move(r));
+            }
+        }
+        return out;
     }
     std::vector<std::string> payloads(const std::vector<Rec>& recs) {
         std::vector<std::string> out;
@@ -132,8 +139,8 @@ TEST_F(ReplayTest, ReaderYieldsOnlyItsStreamInOrder) {
     ASSERT_TRUE(a->WaitDurable(a->Tail()));
     ASSERT_TRUE(b->WaitDurable(b->Tail()));
 
-    auto gotA = readAll(*a, log->Start());
-    auto gotB = readAll(*b, log->Start());
+    auto gotA = readStream(*log, 0, log->Start());
+    auto gotB = readStream(*log, 1, log->Start());
     EXPECT_EQ(payloads(wantA), payloads(gotA));
     EXPECT_EQ(payloads(wantB), payloads(gotB));
     ASSERT_EQ(wantA.size(), gotA.size());
@@ -151,11 +158,11 @@ TEST_F(ReplayTest, ReaderYieldsOnlyItsStreamInOrder) {
     }
 
     // From the end of a record: everything after it.
-    auto later = readAll(*a, gotA[4].end);
+    auto later = readStream(*log, 0, gotA[4].end);
     const auto allA = payloads(wantA);
     EXPECT_EQ(std::vector<std::string>(allA.begin() + 5, allA.end()),
               payloads(later));
-    EXPECT_TRUE(readAll(*a, a->Tail()).empty());
+    EXPECT_TRUE(readStream(*log, 0, a->Tail()).empty());
 }
 
 TEST_F(ReplayTest, ReaderReassemblesFragments) {
@@ -167,7 +174,7 @@ TEST_F(ReplayTest, ReaderReassemblesFragments) {
     LSN last = append(*s, "last");
     EXPECT_EQ(3u + 2u, log->GetStats().NAppends);
 
-    auto got = readAll(*s, log->Start());
+    auto got = readStream(*log, 0, log->Start());
     ASSERT_EQ(3u, got.size());
     EXPECT_EQ(big, got[1].payload);
     // Begin is the first fragment's LSN: the chunk base after "first",
@@ -192,7 +199,7 @@ TEST_F(ReplayTest, ReaderReassemblesFragments) {
     t1.join();
     t2.join();
     ASSERT_TRUE(s->WaitDurable(s->Tail()));
-    got = readAll(*s, last);
+    got = readStream(*log, 0, last);
     ASSERT_EQ(10u, got.size());
     int bigs = 0, others = 0;
     for (auto& r : got) {
@@ -203,43 +210,11 @@ TEST_F(ReplayTest, ReaderReassemblesFragments) {
     EXPECT_EQ(5, others);
 }
 
-TEST_F(ReplayTest, ReaderIsBoundedByDurableAtCreationAndIsReadOnly) {
-    auto log = open();
-    auto s = stream(*log, 0);
-    append(*s, "one");
-    LSN two = append(*s, "two");
-    auto before = log->GetStats();
-
-    std::unique_ptr<LogReader> r;
-    ASSERT_TRUE(s->NewReader(log->Start(), r));
-    append(*s, "three");
-    std::vector<std::string> seen;
-    for (; r->Valid(); r->Next()) {
-        seen.push_back(r->Payload().ToString());
-    }
-    EXPECT_TRUE(r->GetStatus());
-    EXPECT_EQ((std::vector<std::string>{"one", "two"}), seen);
-    EXPECT_EQ((std::vector<std::string>{"three"}), payloads(readAll(*s, two)));
-
-    auto after = log->GetStats();
-    EXPECT_EQ(before.NChunkWrites + 1, after.NChunkWrites) << "only 'three'";
-    EXPECT_EQ(before.Start, after.Start);
-    EXPECT_EQ(before.RecoveredTail, after.RecoveredTail);
-    EXPECT_EQ(before.NSegmentsCreated, after.NSegmentsCreated);
-}
-
 TEST_F(ReplayTest, ReaderRejectsBadStartPoints) {
     auto log = open();
     auto s = stream(*log, 0);
     LSN end = append(*s, "one");
     Status st;
-    readAll(*s, log->Start() - 8, &st);
-    EXPECT_EQ(Status::NotFound, st.ErrorCode());
-    readAll(*s, end + 8, &st);
-    EXPECT_EQ(Status::Invalid, st.ErrorCode()) << "not a record boundary";
-    readAll(*s, log->Durable() + BlockSize, &st);
-    EXPECT_EQ(Status::Invalid, st.ErrorCode()) << "past durable";
-
     readLog(*log, log->Start() - 8, &st);
     EXPECT_EQ(Status::NotFound, st.ErrorCode());
     readLog(*log, end + 8, &st);
@@ -277,8 +252,8 @@ TEST_F(ReplayTest, LogReaderYieldsEveryStreamInLsnOrder) {
     }
 
     std::vector<Rec> want;
-    for (Stream* s : {a.get(), b.get(), c.get()}) {
-        auto recs = readAll(*s, log->Start());
+    for (uint32_t id : {0u, 1u, 2u}) {
+        auto recs = readStream(*log, id, log->Start());
         want.insert(want.end(), recs.begin(), recs.end());
     }
     std::sort(want.begin(), want.end(), [](const Rec& x, const Rec& y) {
@@ -352,9 +327,9 @@ TEST_F(ReplayTest, LogReaderReassemblesFragmentsInterleavedAcrossStreams) {
     auto a = stream(*log, 0);
     auto b = stream(*log, 1);
     EXPECT_EQ((std::vector<std::string>{"a-first a-last"}),
-              payloads(readAll(*a, log->Start())));
+              payloads(readStream(*log, 0, log->Start())));
     EXPECT_EQ((std::vector<std::string>{"b-first b-last"}),
-              payloads(readAll(*b, log->Start())));
+              payloads(readStream(*log, 1, log->Start())));
 }
 
 TEST_F(ReplayTest, IdsNeverRegisteredBeforeARestartReplayUnderTheSameIds) {
@@ -426,12 +401,12 @@ TEST_F(ReplayTest, StreamsReopenInAnotherOrderKeepTheirRecords) {
     auto b = stream(*log, 1);
     auto a = stream(*log, 0);
     EXPECT_EQ((std::vector<std::string>{"from b"}),
-              payloads(readAll(*b, log->Start())));
+              payloads(readStream(*log, 1, log->Start())));
     EXPECT_EQ((std::vector<std::string>{"from a"}),
-              payloads(readAll(*a, log->Start())));
+              payloads(readStream(*log, 0, log->Start())));
     append(*a, "a again");
     EXPECT_EQ((std::vector<std::string>{"from a", "a again"}),
-              payloads(readAll(*a, log->Start())));
+              payloads(readStream(*log, 0, log->Start())));
 }
 
 TEST_F(ReplayTest, TrimReclaimsOnlySegmentsWhollyBelowTheLsn) {
@@ -500,8 +475,7 @@ TEST_F(ReplayTest, EverythingAcknowledgedSurvivesARestart) {
     }
     auto log = open();
     for (auto& [id, recs] : want) {
-        auto s = stream(*log, id);
-        EXPECT_EQ(recs, payloads(readAll(*s, log->Start()))) << id;
+        EXPECT_EQ(recs, payloads(readStream(*log, id, log->Start()))) << id;
     }
 }
 
@@ -523,10 +497,10 @@ TEST_F(ReplayTest, AFragmentSetWithoutItsLastPieceIsDropped) {
     auto log = open();
     auto s = stream(*log, 0);
     EXPECT_GT(log->GetStats().RecoveredTail, SegmentHeaderSize);
-    EXPECT_TRUE(readAll(*s, log->Start()).empty());
+    EXPECT_TRUE(readStream(*log, 0, log->Start()).empty());
     append(*s, "complete");
     EXPECT_EQ((std::vector<std::string>{"complete"}),
-              payloads(readAll(*s, log->Start())));
+              payloads(readStream(*log, 0, log->Start())));
 }
 
 TEST_F(ReplayTest, ResumeFromRestartsAReaderWithoutLosingARecord) {
@@ -573,9 +547,8 @@ TEST_F(ReplayTest, ResumeFromRestartsAReaderWithoutLosingARecord) {
     ASSERT_TRUE(waitFor([&] {
         return log->Durable() > bigBegin && log->Durable() < bigEnd;
     }));
-    std::unique_ptr<LogReader> straddling, straddlingA;
+    std::unique_ptr<LogReader> straddling;
     ASSERT_TRUE(log->NewReader(log->Start(), straddling));
-    ASSERT_TRUE(a->NewReader(log->Start(), straddlingA));
     append(*b, "b3");
 
     // Every stop a tailing consumer could make: after each record, and at
@@ -600,20 +573,14 @@ TEST_F(ReplayTest, ResumeFromRestartsAReaderWithoutLosingARecord) {
         return out;
     };
     const auto cpLog = checkpoints(*straddling);
-    const auto cpA = checkpoints(*straddlingA);
     ASSERT_EQ(5u, cpLog.size());
     EXPECT_EQ(at[0], cpLog[0].resume) << "a1 open at b1";
     EXPECT_EQ(at[2], cpLog[1].resume) << "b2 and a2 open at a1";
     EXPECT_EQ(at[3], cpLog[2].resume) << "a2 open at b2";
     EXPECT_EQ(cpLog[3].lastEnd, cpLog[3].resume) << "nothing open at a2";
     EXPECT_EQ(bigBegin, cpLog[4].resume) << "the straddler, at the end";
-    ASSERT_EQ(3u, cpA.size());
-    EXPECT_EQ(at[3], cpA[0].resume);
-    EXPECT_EQ(cpA[1].lastEnd, cpA[1].resume);
-    EXPECT_EQ(bigBegin, cpA[2].resume);
 
     const auto all = readLog(*log, log->Start());
-    const auto allA = readAll(*a, log->Start());
     ASSERT_EQ(6u, all.size());
     EXPECT_EQ(bigEnd, all[4].end);
     EXPECT_EQ(all.size() - 2, readLog(*log, cpLog[0].lastEnd).size())
@@ -621,20 +588,14 @@ TEST_F(ReplayTest, ResumeFromRestartsAReaderWithoutLosingARecord) {
 
     // Resuming from any checkpoint with the skip rule yields the rest of
     // the log exactly once.
-    auto resume = [&](const std::vector<Checkpoint>& cps,
-                      const std::vector<Rec>& want,
-                      auto read) {
-        for (const auto& cp : cps) {
-            std::vector<Rec> got = cp.consumed;
-            for (const Rec& r : read(cp.resume)) {
-                if (r.end > cp.lastEnd) {
-                    got.push_back(r);
-                }
+    for (const auto& cp : cpLog) {
+        std::vector<Rec> got = cp.consumed;
+        for (const Rec& r : readLog(*log, cp.resume)) {
+            if (r.end > cp.lastEnd) {
+                got.push_back(r);
             }
-            EXPECT_EQ(summary(want), summary(got))
-                    << "resumed from " << cp.resume << " after " << cp.lastEnd;
         }
-    };
-    resume(cpLog, all, [&](LSN from) { return readLog(*log, from); });
-    resume(cpA, allA, [&](LSN from) { return readAll(*a, from); });
+        EXPECT_EQ(summary(all), summary(got))
+                << "resumed from " << cp.resume << " after " << cp.lastEnd;
+    }
 }

@@ -86,8 +86,14 @@ on the thread that publishes the chunk holding `lsn` (inline when it is
 already durable), with the latched error if the log fails first, or with
 `Cancelled` if the log closes first. It is not a waiter and never opens
 the batch window, so a server acknowledging many in-flight requests rides
-the configured batching instead of forcing a write per request. fn must
-be short and must not block on the log.
+the configured batching instead of forcing a write per request. Each
+drain runs the callbacks it popped in LSN order, but drains run
+concurrently on the publishing, waiting and registering threads, so
+callbacks are unordered across drains, and `WaitDurable` or
+`NotifyDurable` may run other registrants' callbacks on the caller's
+thread: neither is safe to call holding a lock a callback takes. fn must
+be short and must not Append, WaitDurable or otherwise block on the log;
+it may be running on the only flusher.
 
 Chunk writes go through a handle opened `O_DSYNC` (and `O_DIRECT` when
 `UseDirectIO`), the same kernel path as `pwritev2(RWF_DSYNC)`, or are

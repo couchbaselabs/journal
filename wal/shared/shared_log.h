@@ -157,9 +157,11 @@ public:
     LSN Tail() const;
 
     // Returns once Durable() >= lsn. The caller becomes the flush leader when
-    // no flush is running, so a lone writer pays exactly one device write.
-    // After a write error the log is failed for good: Durable() stops and
-    // this returns the latched error instead of pretending the data is safe.
+    // no flush is running, so a lone writer pays exactly one device write,
+    // and then runs the NotifyDurable callbacks its write satisfied (see
+    // SharedLog::NotifyDurable for what that allows). After a write error the
+    // log is failed for good: Durable() stops and this returns the latched
+    // error instead of pretending the data is safe.
     Status WaitDurable(LSN lsn) const;
 
     // This stream no longer needs records below keepFrom. Segments wholly
@@ -276,8 +278,17 @@ public:
     // log is destroyed before that. Already satisfied, fn runs inline
     // before this returns. Otherwise it runs on the thread that published
     // the chunk (a flusher or a WaitDurable leader) or on a later caller's
-    // thread, so fn must be short and must not block on the log: a
-    // WaitDurable inside it would stall the flusher meant to satisfy it.
+    // thread. A drain pops every callback now satisfied and runs them in
+    // LSN order, but drains run concurrently on those threads, so across
+    // drains callbacks are concurrent and unordered.
+    //
+    // WaitDurable and NotifyDurable may therefore run other registrants'
+    // callbacks on the caller's thread: do not call them holding a lock a
+    // callback takes. fn must be short and must not block on the log. It
+    // may be running on the only flusher, so a WaitDurable inside it
+    // stalls the flush meant to satisfy it and an Append can wait for a
+    // chunk only that flusher would free. fn may register another
+    // NotifyDurable; one for an LSN already durable runs inline, nested.
     //
     // Not a waiter: unlike WaitDurable it leaves the batch window closed,
     // so fn fires when MinFlushInterval or MinFlushBytes seals the chunk,

@@ -48,8 +48,9 @@ struct SharedLog::Impl {
     alignas(64) std::atomic<uint64_t> nLeaderFlushes{0};
     std::atomic<uint64_t> nFollowerWaits{0};
 
-    // Durability notifications in LSN order. nPending mirrors the map's
-    // size so the publish path pays one load while nothing is registered.
+    // Durability notifications, drained by whichever thread publishes or
+    // registers. nPending mirrors the map's size so the publish path pays
+    // one load while nothing is registered.
     std::mutex notifyMutex;
     std::multimap<LSN, std::function<void(Status)>> pending;
     std::atomic<size_t> nPending{0};
@@ -68,7 +69,8 @@ struct SharedLog::Impl {
     }
 
     // Pops every pending fn with an LSN <= upTo and runs them with `s`,
-    // outside the mutex and in LSN order.
+    // outside the mutex and in LSN order within this drain. Drains run
+    // concurrently, so across them callbacks are unordered.
     void fire(LSN upTo, const Status& s) {
         std::vector<std::function<void(Status)>> ready;
         {

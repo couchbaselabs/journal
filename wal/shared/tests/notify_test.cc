@@ -1,5 +1,6 @@
-// NotifyDurable: each callback fires exactly once, in LSN order, from
-// whichever thread publishes, without opening the batch window.
+// NotifyDurable: each callback fires exactly once, in LSN order within one
+// drain, from whichever thread publishes or registers, without opening the
+// batch window.
 #include "wal/shared/shared_log.h"
 #include "wal/shared/tests/test_util.h"
 

@@ -42,6 +42,9 @@ struct Args {
     bool fdatasync = false;
     bool prewrite = true;
     bool keep = false;
+    // Each stream trims to its tail minus this window every 50 ms, so
+    // reclaimed segments are recycled. 0 disables trimming.
+    uint64_t trimLagMB = 0;
 };
 
 struct Percentiles {
@@ -74,7 +77,7 @@ void usage() {
             "[--size BYTES] [--seconds S] [--warmup-s S] [--no-sync-on-commit] "
             "[--segment-mb N] [--chunk-kb N] [--nchunks N] [--flushers N] "
             "[--flush-us N] [--min-flush-kb N] [--no-dio] [--fdatasync] "
-            "[--no-prewrite] [--keep]\n");
+            "[--no-prewrite] [--keep] [--trim-lag-mb N]\n");
 }
 
 } // namespace
@@ -120,6 +123,8 @@ int main(int argc, char** argv) {
             a.prewrite = false;
         } else if (k == "--keep") {
             a.keep = true;
+        } else if (k == "--trim-lag-mb") {
+            a.trimLagMB = strtoull(next().c_str(), nullptr, 10);
         } else {
             usage();
             return 2;
@@ -199,6 +204,22 @@ int main(int argc, char** argv) {
         });
     }
 
+    std::thread trimmer;
+    if (a.trimLagMB) {
+        trimmer = std::thread([&] {
+            const LSN lag = a.trimLagMB << 20;
+            while (!stop.load(std::memory_order_relaxed)) {
+                for (auto& st : streams) {
+                    const LSN tail = st->Tail();
+                    if (tail > lag) {
+                        st->Trim(tail - lag);
+                    }
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(50));
+            }
+        });
+    }
+
     go.store(true);
     std::this_thread::sleep_for(std::chrono::seconds(a.warmupSeconds));
     auto before = log->GetStats();
@@ -211,6 +232,9 @@ int main(int argc, char** argv) {
     stop.store(true);
     for (auto& t : threads) {
         t.join();
+    }
+    if (trimmer.joinable()) {
+        trimmer.join();
     }
 
     uint64_t totOps = 0;

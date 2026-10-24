@@ -35,11 +35,16 @@ add_library(shared_log STATIC
 target_include_directories(shared_log PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(shared_log PUBLIC Threads::Threads)
 
+# Fault-injecting FileSystem for tests only; never linked into the library.
+add_library(shared_log_testutil STATIC util/file/test_file.cc)
+target_link_libraries(shared_log_testutil PUBLIC shared_log)
+
 function(shared_log_test name source)
     add_executable(${name} ${source})
-    target_link_libraries(${name} PRIVATE shared_log GTest::gtest_main)
+    target_link_libraries(${name} PRIVATE shared_log_testutil GTest::gtest_main)
     gtest_discover_tests(${name} DISCOVERY_TIMEOUT 60)
 endfunction()
 
 shared_log_test(status_test tests/status_test.cc)
 shared_log_test(file_test tests/file_test.cc)
+shared_log_test(test_file_test tests/test_file_test.cc)

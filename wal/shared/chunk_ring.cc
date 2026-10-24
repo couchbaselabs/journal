@@ -254,6 +254,9 @@ bool ChunkRing::forceSeal(Chunk& c) {
 }
 
 bool ChunkRing::windowOpen(const Chunk& c) const {
+    if (sleepers.load(std::memory_order_acquire) != 0) {
+        return true;
+    }
     const auto age = std::chrono::duration_cast<std::chrono::microseconds>(
             Clock::now() - c.activated);
     const uint64_t have = c.committed.load(std::memory_order_acquire);
@@ -364,7 +367,11 @@ void ChunkRing::WaitDurableChange(LSN seen) const {
         failed.load(std::memory_order_acquire)) {
         return;
     }
+    // A sleeper opens the batch window: otherwise a waiter that lost the
+    // claim race to a batching flusher sleeps until the window expires.
+    sleepers.fetch_add(1, std::memory_order_acq_rel);
     publishSeq.wait(seq, std::memory_order_acquire);
+    sleepers.fetch_sub(1, std::memory_order_acq_rel);
 }
 
 uint32_t ChunkRing::InFlight() const {

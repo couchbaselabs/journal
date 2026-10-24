@@ -407,3 +407,24 @@ TEST(ChunkRingTest, AChunkEndingOnABlockBoundaryGetsAPadRecord) {
     ring2->Publish(std::move(*f2), Status::OK());
     EXPECT_EQ(s.end, ring2->Durable());
 }
+
+TEST(ChunkRingTest, ASleepingWaiterOpensTheBatchWindow) {
+    auto ring = makeRing(4, 2, {1h, 1u << 30});
+    RecordSpan s{};
+    ASSERT_TRUE(ring->Append(1, 0, FirstFragment | LastFragment, "tiny", s));
+    ASSERT_FALSE(ring->TryClaim(ChunkRing::Urgency::Batched));
+
+    std::thread waiter([&] { ring->WaitDurableChange(ring->Durable()); });
+    std::optional<ChunkRing::Flush> f;
+    for (int i = 0; i < 5000 && !f; i++) {
+        if (auto claimed = ring->TryClaim(ChunkRing::Urgency::Batched)) {
+            f.emplace(std::move(*claimed));
+        } else {
+            std::this_thread::sleep_for(1ms);
+        }
+    }
+    ASSERT_TRUE(f) << "a batching flusher seals for a sleeping waiter";
+    ring->Publish(std::move(*f), Status::OK());
+    waiter.join();
+    EXPECT_EQ(s.end, ring->Durable());
+}

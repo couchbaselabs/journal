@@ -125,6 +125,7 @@ public:
     LSN Durable() const;
     // Blocks until a publish happens after the caller observed Durable() ==
     // seen, or returns at once if Durable() has moved or the ring failed.
+    // While anyone sleeps here, Batched claims ignore the batch window.
     void WaitDurableChange(LSN seen) const;
     uint32_t InFlight() const;
     // OK until a publish fails; then that error, forever.
@@ -162,6 +163,7 @@ private:
     // Bumped by every publish, success or failure, so a waiter can sleep on
     // one word and still wake when the ring fails without Durable() moving.
     alignas(64) std::atomic<uint64_t> publishSeq{0};
+    mutable std::atomic<uint32_t> sleepers{0}; // threads in WaitDurableChange
     std::atomic<bool> failed{false};
     mutable std::mutex failureMutex;
     Status failure; // guarded by failureMutex; set once

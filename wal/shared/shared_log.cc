@@ -160,6 +160,34 @@ struct SharedLog::Impl {
         }
     }
 
+    bool onFlusher() const {
+        const std::thread::id me = std::this_thread::get_id();
+        for (const auto& t : flushers) {
+            if (t.get_id() == me) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // The destructor body: stops the flushers, fires what is left, saves
+    // the manifest and closes the directory.
+    void shutdown() {
+        stopping.store(true, std::memory_order_release);
+        for (auto& t : flushers) {
+            t.join();
+        }
+        // The flushers drained the ring, so once what it published has
+        // fired the rest was never appended.
+        notifyDurable();
+        fire(InvalidLSN,
+             Status(Status::Cancelled,
+                    "SharedLog: closed before the LSN was appended"));
+        (void)dir->SaveManifest(snapshot());
+        dir.reset();
+        ring.reset();
+    }
+
     // Positions a reader at `from` over the records of `streams` (id to
     // name), bounded by the current Durable().
     Status newReader(std::shared_ptr<const SharedLog> self,
@@ -473,20 +501,18 @@ SharedLog::SharedLog(std::unique_ptr<Impl> impl) : impl(std::move(impl)) {
 }
 
 SharedLog::~SharedLog() {
-    Impl& d = *impl;
-    d.stopping.store(true, std::memory_order_release);
-    for (auto& t : d.flushers) {
-        t.join();
+    // A callback that owned the last reference ran inside fire() on a
+    // flusher, which cannot join itself. A thread of its own takes the
+    // Impl and the teardown; the flusher returns through fire() and
+    // flusherLoop touching only the Impl, sees stopping, drains and exits
+    // into that thread's join. A WaitDurable leader or a NotifyDurable
+    // caller holds a reference for the call, so the last one never drops
+    // there.
+    if (impl->onFlusher()) {
+        std::thread([impl = std::move(impl)] { impl->shutdown(); }).detach();
+        return;
     }
-    // The flushers drained the ring, so once what it published has fired
-    // the rest was never appended.
-    d.notifyDurable();
-    d.fire(InvalidLSN,
-           Status(Status::Cancelled,
-                  "SharedLog: closed before the LSN was appended"));
-    (void)d.dir->SaveManifest(d.snapshot());
-    d.dir.reset();
-    d.ring.reset();
+    impl->shutdown();
 }
 
 Status SharedLog::Open(SharedLogConfig config,

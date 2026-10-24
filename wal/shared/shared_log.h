@@ -229,7 +229,10 @@ public:
     static Status Open(SharedLogConfig config, std::shared_ptr<SharedLog>& out);
 
     // Runs when the last Stream and the last caller reference are gone.
-    // Writes out everything appended, then joins the threads.
+    // Writes out everything appended, then joins the threads. When the
+    // last reference is a NotifyDurable callback's capture, dropped on the
+    // flusher running it, the teardown finishes on a detached thread
+    // after the destructor has returned.
     ~SharedLog();
     SharedLog(const SharedLog&) = delete;
     SharedLog& operator=(const SharedLog&) = delete;

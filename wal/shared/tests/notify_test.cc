@@ -34,6 +34,47 @@ protected:
         EXPECT_TRUE(s.Append(payload, end));
         return end;
     }
+
+    // Registers a callback whose capture (the log, or a Stream of it) is
+    // the only reference left by the time the record is durable, so the
+    // flusher that runs the callback destroys the log.
+    void dropLastReferenceOnAFlusher(bool viaStream) {
+        // TearDown swaps TestFile's callback, which is not safe against
+        // the teardown thread still closing files.
+        config.FS = DefaultFileSystem();
+        config.MinFlushInterval = 50ms;
+        const std::thread::id me = std::this_thread::get_id();
+        std::atomic<int> fired{0};
+        std::atomic<bool> durableOnAnotherThread{false};
+        std::atomic<bool> cancelled{false};
+        std::string manifest;
+        {
+            auto log = open();
+            std::shared_ptr<Stream> s = stream(*log, "s");
+            LSN end = append(*s, std::string(100, 'x'));
+            // Changes the manifest the teardown saves last, so the wait
+            // below sees the teardown through.
+            s->Trim(end);
+            manifest = readFile(manifestPath(), 0, 4096);
+            std::shared_ptr<void> keep = viaStream ? std::shared_ptr<void>(s)
+                                                   : std::shared_ptr<void>(log);
+            log->NotifyDurable(
+                    end,
+                    [keep, me, &fired, &durableOnAnotherThread](Status st) {
+                        durableOnAnotherThread =
+                                st && std::this_thread::get_id() != me;
+                        fired++;
+                    });
+            log->NotifyDurable(end + config.SegmentSize, [&](Status st) {
+                cancelled = st.ErrorCode() == Status::Cancelled;
+            });
+        }
+        ASSERT_TRUE(waitFor([&] { return cancelled.load(); }));
+        EXPECT_EQ(1, fired);
+        EXPECT_TRUE(durableOnAnotherThread);
+        ASSERT_TRUE(waitFor(
+                [&] { return readFile(manifestPath(), 0, 4096) != manifest; }));
+    }
 };
 
 TEST_F(NotifyTest, FiresInlineWhenAlreadyDurable) {
@@ -161,6 +202,14 @@ TEST_F(NotifyTest, DestructorFiresCancelledForAnLsnNeverAppended) {
     log.reset();
     ASSERT_TRUE(got.has_value());
     EXPECT_EQ(Status::Cancelled, got->ErrorCode());
+}
+
+TEST_F(NotifyTest, CallbackMayOwnTheLastReferenceToTheLog) {
+    dropLastReferenceOnAFlusher(false);
+}
+
+TEST_F(NotifyTest, CallbackMayOwnTheLastReferenceThroughAStream) {
+    dropLastReferenceOnAFlusher(true);
 }
 
 TEST_F(NotifyTest, EveryRegistrationFiresExactlyOnceUnderLoad) {

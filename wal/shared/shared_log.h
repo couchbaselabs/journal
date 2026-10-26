@@ -255,7 +255,10 @@ public:
     Status Trim(LSN keepFrom);
 
     // Bytes the log holds for the caller: Durable() - max(keepFrom, Start()),
-    // from the highest keepFrom passed to Trim since Open.
+    // from the highest keepFrom passed to Trim since Open. Trim is not
+    // persisted, so after a restart this counts from Start() until the
+    // caller trims again. Recovery replays everything still on disk, so
+    // nothing is lost; the caller should Trim once its replay has caught up.
     uint64_t RetainedBytes() const;
 
     // Everything below this LSN is durable.

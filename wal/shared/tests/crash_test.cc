@@ -3,7 +3,10 @@
 // directory and checks that each stream's records come back gap-free and
 // intact, including everything the child saw acknowledged. Lives
 // accumulate in one directory, so epochs, recycled segments and torn tails
-// from earlier iterations are all in play.
+// from earlier iterations are all in play. A background thread also rotates
+// the log at random, and sometimes kills the child right after Rotate
+// returns (the marker is most likely not durable) or once the marker's chunk
+// is durable.
 #include "wal/shared/log_directory.h"
 #include "wal/shared/shared_log.h"
 #include "wal/shared/tests/test_util.h"
@@ -36,6 +39,10 @@ struct Shared {
     std::atomic<uint64_t> trimmedTo[Streams];
     std::atomic<uint64_t> appended[Streams];
     std::atomic<int> childError;
+    // Across all lives: Rotate calls, and the crashes the rotator caused.
+    std::atomic<int> rotations;
+    std::atomic<int> crashesBeforeMarker;
+    std::atomic<int> crashesAfterMarker;
 };
 
 // Payload: "<stream>:<seq>:" then a fill derived from both, so a record
@@ -198,6 +205,32 @@ void childMain(const SharedLogConfig& config, Shared& shared, unsigned seed) {
             }
         });
     }
+    std::thread rotator([&] {
+        std::mt19937 rng(seed * 17 + 5);
+        for (;;) {
+            std::this_thread::sleep_for(
+                    std::chrono::microseconds(500 + rng() % 4000));
+            LSN start = 0;
+            if (!log->Rotate(start)) {
+                shared.childError = 6;
+                _exit(0);
+            }
+            shared.rotations++;
+            switch (rng() % 12) {
+            case 0:
+                shared.crashesBeforeMarker++;
+                _exit(0);
+            case 1:
+                // The marker's chunk has published once Durable() has
+                // moved into the new segment.
+                for (int i = 0; i < 1000 && log->Durable() < start; i++) {
+                    std::this_thread::sleep_for(50us);
+                }
+                shared.crashesAfterMarker++;
+                _exit(0);
+            }
+        }
+    });
     std::mt19937 rng(seed);
     std::this_thread::sleep_for(std::chrono::milliseconds(5 + rng() % 60));
     _exit(0);
@@ -309,6 +342,11 @@ TEST_F(CrashTest, EveryAcknowledgedRecordSurvivesARandomCrash) {
                 ASSERT_LE(last, appended);
             }
         }
+    }
+    EXPECT_GT(shared->rotations.load(), 0);
+    if (iterations >= 20) {
+        EXPECT_GT(shared->crashesBeforeMarker.load(), 0);
+        EXPECT_GT(shared->crashesAfterMarker.load(), 0);
     }
     munmap(shared, sizeof(Shared));
 }

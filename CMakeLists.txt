@@ -25,6 +25,22 @@ enable_testing()
 
 # The repository root is the include root, as in magma: sources include
 # "include/libmagma/status.h" and "wal/shared/format.h" verbatim.
+# Couchbase platform's CRC-32C (three-lane hardware path) and the folly and
+# gsl headers it includes. Override WAL_CB_ROOT for a different checkout.
+set(WAL_CB_ROOT "$ENV{HOME}/cbdev" CACHE PATH "Couchbase source checkout")
+set(WAL_PLATFORM_SRC ${WAL_CB_ROOT}/platform/src)
+add_library(wal_platform_crc32c STATIC
+    ${WAL_PLATFORM_SRC}/crc32c.cc
+    ${WAL_PLATFORM_SRC}/crc32c_hw_accel.cc)
+target_include_directories(wal_platform_crc32c PUBLIC
+    ${WAL_CB_ROOT}/platform/include
+    ${WAL_CB_ROOT}/build/tlm/deps/folly.exploded/include
+    ${WAL_CB_ROOT}/third_party/gsl-lite/include)
+target_include_directories(wal_platform_crc32c PRIVATE ${WAL_PLATFORM_SRC})
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
+    target_compile_options(wal_platform_crc32c PRIVATE -msse4.2)
+endif()
+
 add_library(shared_log STATIC
     util/common.cc
     util/file/directory.cc
@@ -38,7 +54,7 @@ add_library(shared_log STATIC
     wal/shared/log_directory.cc
     wal/shared/shared_log.cc)
 target_include_directories(shared_log PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
-target_link_libraries(shared_log PUBLIC Threads::Threads)
+target_link_libraries(shared_log PUBLIC Threads::Threads wal_platform_crc32c)
 
 # Fault-injecting FileSystem for tests only; never linked into the library.
 add_library(shared_log_testutil STATIC util/file/test_file.cc)

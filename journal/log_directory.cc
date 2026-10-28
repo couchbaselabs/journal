@@ -774,6 +774,14 @@ void LogDirectory::Impl::maintenanceLoop() {
 Status LogDirectory::Impl::reclaim(LSN keepFrom) {
     Status s;
     const uint64_t limit = geometry.SegmentOf(keepFrom);
+    if (limit > startSeg.load(std::memory_order_acquire)) {
+        // The segments from here on are what recovery finds the tail in.
+        bool present = false;
+        s = exists(segmentPath(limit), present);
+        if (!s || !present) {
+            return s;
+        }
+    }
     bool removed = false;
     for (uint64_t id = startSeg.load(std::memory_order_acquire); id < limit;
          id++) {

@@ -282,9 +282,9 @@ public:
     // end-of-segment marker and starts the next chunk at the first record
     // position of the next segment. Every Append that starts after Rotate
     // returns gets an LSN >= newSegmentStart, so Trim(newSegmentStart) can
-    // reclaim everything written before it once something in the new
-    // segment is durable (Trim never reclaims the segment holding
-    // Durable() - 1). Appends concurrent with Rotate land on either side.
+    // reclaim everything written before it once the marker is durable, so
+    // Durable() is newSegmentStart. Appends concurrent with Rotate land on
+    // either side.
     //
     // When the current segment holds no records yet this does nothing and
     // newSegmentStart is that segment's start. The unwritten rest of the old
@@ -300,6 +300,8 @@ public:
     // The caller needs nothing below keepFrom: with many streams that is
     // the minimum over their checkpoints. Segments wholly below
     // min(keepFrom, Durable() - 1) are reclaimed on the maintenance thread,
+    // or below Durable() when that is the first record position of a segment,
+    // as after Rotate once its marker is durable,
     // so Start() may lag. Lowering keepFrom is ignored. Not persisted: a
     // restart keeps whatever segments exist until the caller trims again.
     Status Trim(LSN keepFrom);

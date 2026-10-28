@@ -208,10 +208,15 @@ struct Journal::Impl {
     // Reclaims whatever the caller has released. The floor stays inside the
     // segment holding the last durable byte: segments past it may still be
     // written into, and recovery finds the tail only in a segment that
-    // exists.
+    // exists. When Durable() is a segment's first record position, that
+    // segment exists and holds nothing yet, so everything before it can go.
     void reclaim() {
+        const LSN durable = ring->Durable();
+        const bool emptySegment =
+                durable == geometry.SegmentStart(geometry.SegmentOf(durable)) +
+                                   SegmentHeaderSize;
         const LSN floor = std::min(keepFrom.load(std::memory_order_acquire),
-                                   ring->Durable() - 1);
+                                   emptySegment ? durable : durable - 1);
         if (geometry.SegmentOf(floor) > geometry.SegmentOf(dir->Start())) {
             dir->Reclaim(floor);
         }

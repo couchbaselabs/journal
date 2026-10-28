@@ -767,6 +767,36 @@ TEST_F(ReplayTest, RotateStartsTheNextAppendAtTheNewSegment) {
     EXPECT_EQ(geometry().SegmentStart(2), again);
 }
 
+TEST_F(ReplayTest, TrimToARotationReclaimsBeforeAnythingIsAppendedAfterIt) {
+    LSN start = 0;
+    LSN firstEnd = 0;
+    {
+        auto log = open();
+        auto s = stream(*log, 0);
+        firstEnd = append(*s, "before");
+        ASSERT_TRUE(log->Rotate(start));
+        ASSERT_TRUE(s->WaitDurable(start + SegmentHeaderSize));
+        ASSERT_EQ(start + SegmentHeaderSize, log->Durable());
+        ASSERT_TRUE(log->Trim(start));
+        ASSERT_TRUE(waitFor([&] { return log->Start() == start + SegmentHeaderSize; }));
+        EXPECT_FALSE(exists(segmentPath(0)));
+        EXPECT_TRUE(exists(segmentPath(1)));
+    }
+
+    // The log is still found, at the same position: nothing restarts at 0.
+    auto log = open();
+    EXPECT_EQ(start + SegmentHeaderSize, log->Start());
+    EXPECT_EQ(start + SegmentHeaderSize, log->Durable());
+    auto s = stream(*log, 0);
+    const LSN end = append(*s, "after");
+    EXPECT_EQ(start + SegmentHeaderSize + RecordSize(5), end);
+    EXPECT_GT(end, firstEnd);
+    Status st;
+    auto recs = readLog(*log, log->Start(), &st);
+    EXPECT_TRUE(st) << st.String();
+    EXPECT_EQ(std::vector<std::string>{"after"}, payloads(recs));
+}
+
 TEST_F(ReplayTest, RecordsOnBothSidesOfARotationReplayInOrder) {
     std::vector<std::string> want;
     std::vector<LSN> ends;

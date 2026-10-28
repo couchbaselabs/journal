@@ -60,7 +60,7 @@ struct Config {
     // NumChunks - 1.
     uint32_t NumFlushers{4};
     bool UseDirectIO{true};
-    Durability Durability{Durability::DSync};
+    journal::Durability Durability{journal::Durability::DSync};
 
     // Background flushers hold a chunk open this long so concurrent commits
     // share one write. A waiter in WaitDurable never waits for the window.

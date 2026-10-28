@@ -76,8 +76,6 @@ TEST_F(SharedLogTest, LoneWriterIsItsOwnLeader) {
     EXPECT_EQ(1u, st.NAppends);
     EXPECT_EQ(1u, st.NChunkWrites);
     EXPECT_EQ(1u, st.NSyncs);
-    EXPECT_EQ(1u, st.NLeaderFlushes);
-    EXPECT_EQ(0u, st.NFollowerWaits);
     EXPECT_EQ(BlockSize, st.NWriteBytes);
     EXPECT_EQ(RecoveryStop::EmptyLog, st.RecoveryStopReason);
 

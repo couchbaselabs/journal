@@ -1,11 +1,11 @@
-// Shared fixtures for the wal/shared tests: a private temp directory, a
+// Shared fixtures for the journal tests: a private temp directory, a
 // small-geometry config over the fault-injecting file system, and raw
 // access to the files the log writes.
 #pragma once
 
+#include "journal/format.h"
+#include "journal/journal.h"
 #include "util/file/test_file.h"
-#include "wal/shared/format.h"
-#include "wal/shared/shared_log.h"
 
 #include <gtest/gtest.h>
 #include <unistd.h>
@@ -17,13 +17,13 @@
 #include <thread>
 #include <vector>
 
-namespace magma::shared_log::test {
+namespace magma::journal::detail::test {
 
 class LogTest : public ::testing::Test {
 protected:
     void SetUp() override {
         dir = (std::filesystem::path(testing::TempDir()) /
-               ("shared_log_test_" + std::to_string(::getpid())))
+               ("journal_test_" + std::to_string(::getpid())))
                       .string();
         std::filesystem::remove_all(dir);
         ops = std::make_shared<TestFileCallback>();
@@ -35,7 +35,7 @@ protected:
         config.NumChunks = 4;
         config.NumFlushers = 2;
         config.UseDirectIO = false;
-        config.Durability = WALDurability::FDataSync;
+        config.Durability = Durability::FDataSync;
         config.PrewriteSegments = false;
         config.MaxRecycledSegments = 4;
         config.MinFlushInterval = std::chrono::microseconds(200);
@@ -128,8 +128,8 @@ protected:
     }
 
     std::string dir;
-    SharedLogConfig config;
+    Config config;
     std::shared_ptr<TestFileCallback> ops;
 };
 
-} // namespace magma::shared_log::test
+} // namespace magma::journal::detail::test

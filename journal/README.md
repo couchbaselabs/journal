@@ -1,26 +1,29 @@
-# SharedLog
+# Journal
 
-One write-ahead log per magma instance, shared by its kvstores. Each kvstore
-owns a `Stream` whose id is the kvstore id. Appends from all streams land in
-one ring of in-memory chunks with a single atomic reservation, one device
-write makes every append in a chunk durable, and durability is published in
-LSN order.
+A durable, append-only log that many independent writers share. Each writer
+appends through a `Stream` with an id of its choosing. Appends from all streams
+land in one ring of in-memory chunks with a single atomic reservation, one
+device write makes every append in a chunk durable, and durability is published
+in LSN order. Readers replay every stream in one scan, and `Trim` drops what no
+reader needs. Magma's shared WAL is built on it, one stream per instance.
 
-`shared_log.h` is the only public header. The rest of this directory is
-internal and moves into magma as `magma/wal/shared/` unchanged.
+`journal.h` is the only public header. The rest of this directory is
+internal and moves into magma as `magma/journal/` unchanged.
 
 ## Using it
 
 ```cpp
-SharedLogConfig cfg;
-cfg.Path = "/data/@shared_wal";
-std::shared_ptr<SharedLog> log;
-Status s = SharedLog::Open(cfg, log);          // recovers, starts threads
+using namespace magma::journal;
+
+Config cfg;
+cfg.Path = "/data/journal";
+std::shared_ptr<Journal> log;
+Status s = Journal::Open(cfg, log);            // recovers, starts threads
 
 std::unique_ptr<Stream> stream;
 s = log->OpenStream(17, stream);               // the caller's id; not stored
 
-std::unique_ptr<LogReader> reader;             // recovery: every stream, one scan
+std::unique_ptr<Reader> reader;                // recovery: every stream, one scan
 s = log->NewReader(oldestCheckpoint, reader);
 for (; reader->Valid(); reader->Next()) {
     route(reader->StreamId(), reader->Begin(), reader->Payload());
@@ -53,13 +56,13 @@ fragments anything larger than a chunk.
 
 | Module | Owns |
 |---|---|
-| `SharedLog`, `Stream`, `LogReader` (`shared_log.cc`) | The open-stream table (id, tail), the trim point, fragmentation and reassembly, the leader/follower group-commit loop, the flusher threads, Open ordering |
+| `Journal`, `Stream`, `Reader` (`journal.cc`) | The open-stream table (id, tail), the trim point, fragmentation and reassembly, the leader/follower group-commit loop, the flusher threads, Open ordering |
 | `ChunkRing` | Chunk states, generation pins, closer election, backpressure, the batch window, the claim lock, in-order publication, the failure latch, `Durable()` |
 | `LogDirectory`, `Scanner` | File names, segment headers and epoch stamping, prewrite, the recycle pool, DSync against FDataSync, reclaim order, the maintenance thread, the record cursor with its stop rules |
 | `format.h` | Byte layout and `Geometry`, the one placement rule both writer and reader use |
 
-The call chain from `Append` to the device is `shared_log.cc`, then
-`chunk_ring.cc` for the reservation; the flush loop in `shared_log.cc`
+The call chain from `Append` to the device is `journal.cc`, then
+`chunk_ring.cc` for the reservation; the flush loop in `journal.cc`
 claims a chunk from the ring and hands it to `log_directory.cc`.
 
 ## Write path
@@ -114,7 +117,7 @@ it may be running on the only flusher.
 
 Chunk writes go through a handle opened `O_DSYNC` (and `O_DIRECT` when
 `UseDirectIO`), the same kernel path as `pwritev2(RWF_DSYNC)`, or are
-followed by `fdatasync` under `WALDurability::FDataSync`. The maintenance
+followed by `fdatasync` under `Durability::FDataSync`. The maintenance
 thread builds the next segment once the current one is a quarter used:
 rename from the recycle pool or allocate and prewrite, write the header,
 sync, rename into place, sync the directory. A write error latches:
@@ -145,7 +148,7 @@ segment where no new chunk can start. Open writes the same pad at a
 block-aligned recovered tail inside a torn chunk, stamped with the new
 epoch.
 
-`SharedLog::Rotate` ends the current segment early so a later `Trim` can
+`Journal::Rotate` ends the current segment early so a later `Trim` can
 reclaim it (a caller that drops an encryption key with its segments).
 It seals the active chunk with a `SegmentEnd` record (stream id `~0`, no
 payload) as the chunk's last record and starts the next chunk at the first
@@ -186,7 +189,7 @@ write.
 
 ## Retention
 
-`SharedLog::Trim(keepFrom)` is the caller's promise that it needs nothing
+`Journal::Trim(keepFrom)` is the caller's promise that it needs nothing
 below `keepFrom`. With many streams that is the minimum over their
 checkpoints, which only the caller can compute. The log reclaims every
 segment wholly below `min(keepFrom, Durable() - 1)` on the maintenance
@@ -199,7 +202,7 @@ is built inline without the prewrite, so its first syncs cost more.
 
 ## Reading
 
-`SharedLog::NewReader(from)` yields every stream's logical records with
+`Journal::NewReader(from)` yields every stream's logical records with
 `begin >= from` in one scan, fragments reassembled, each tagged with
 `StreamId()` and bounded by the `Durable()` observed at creation. The caller
 routes by id and skips what it does not need. Pads are skipped. A reader is
@@ -224,6 +227,6 @@ Per-stream replay indexes (each reader scans from `from`), encryption, a
 log-wide sync, logging. QLS seams: no stream cap, control records are
 payload the caller frames, LSNs are physical addresses, readers are
 bounded by `Durable()`, one scan replays every stream
-(`SharedLog::NewReader`), durability is acknowledged without a thread per
+(`Journal::NewReader`), durability is acknowledged without a thread per
 request (`NotifyDurable`), an archiver is a reader that trims the log to its
 archived end.

@@ -1,7 +1,7 @@
-#include "wal/shared/shared_log.h"
+#include "journal/journal.h"
 
-#include "wal/shared/chunk_ring.h"
-#include "wal/shared/log_directory.h"
+#include "journal/chunk_ring.h"
+#include "journal/log_directory.h"
 
 #include <algorithm>
 #include <cstring>
@@ -11,9 +11,9 @@
 #include <thread>
 #include <vector>
 
-namespace magma {
+namespace magma::journal {
 
-namespace shared_log {
+namespace detail {
 
 struct StreamEntry {
     explicit StreamEntry(uint32_t id) : id(id) {
@@ -23,12 +23,12 @@ struct StreamEntry {
     std::atomic<uint32_t> txnSeq{0};
 };
 
-} // namespace shared_log
+} // namespace detail
 
-using namespace shared_log;
+using namespace detail;
 
-struct SharedLog::Impl {
-    SharedLogConfig config;
+struct Journal::Impl {
+    Config config;
     Geometry geometry;
     std::unique_ptr<LogDirectory> dir;
     std::unique_ptr<ChunkRing> ring;
@@ -194,7 +194,7 @@ struct SharedLog::Impl {
         while (nPending.load(std::memory_order_relaxed) != 0) {
             fire(InvalidLSN,
                  Status(Status::Cancelled,
-                        "SharedLog: closed before the LSN was appended"));
+                        "Journal: closed before the LSN was appended"));
         }
         dir.reset();
         ring.reset();
@@ -213,8 +213,8 @@ struct SharedLog::Impl {
     }
 };
 
-struct LogReader::Impl {
-    std::shared_ptr<const SharedLog> log; // keeps `dir` alive
+struct Reader::Impl {
+    std::shared_ptr<const Journal> log; // keeps `dir` alive
     const LogDirectory* dir;
     std::unique_ptr<Scanner> scan;
     LSN from;
@@ -284,16 +284,15 @@ struct LogReader::Impl {
         } else if (!scan->ReachedBound()) {
             if (from < dir->Start()) {
                 status = Status(Status::NotFound,
-                                "SharedLog: records below " +
+                                "Journal: records below " +
                                         std::to_string(from) +
                                         " were reclaimed during the read");
             } else {
-                status = Status(Status::Corruption,
-                                "SharedLog: log ends at " +
-                                        std::to_string(scan->Tail()) + " (" +
-                                        StopName(scan->Stop()) +
-                                        ") below durable " +
-                                        std::to_string(bound));
+                status = Status(
+                        Status::Corruption,
+                        "Journal: log ends at " + std::to_string(scan->Tail()) +
+                                " (" + StopName(scan->Stop()) +
+                                ") below durable " + std::to_string(bound));
             }
         }
     }
@@ -317,29 +316,29 @@ struct LogReader::Impl {
     }
 };
 
-LogReader::LogReader(std::unique_ptr<Impl> impl) : impl(std::move(impl)) {
+Reader::Reader(std::unique_ptr<Impl> impl) : impl(std::move(impl)) {
 }
 
-LogReader::~LogReader() = default;
+Reader::~Reader() = default;
 
-bool LogReader::Valid() const {
+bool Reader::Valid() const {
     return impl->valid;
 }
 
-void LogReader::Next() {
+void Reader::Next() {
     impl->scan->Next();
     impl->advance();
 }
 
-LSN LogReader::Begin() const {
+LSN Reader::Begin() const {
     return impl->begin;
 }
 
-LSN LogReader::End() const {
+LSN Reader::End() const {
     return impl->end;
 }
 
-LSN LogReader::ResumeFrom() const {
+LSN Reader::ResumeFrom() const {
     const Impl& d = *impl;
     LSN at = d.scan->ReachedBound() ? d.bound : d.scan->Tail();
     for (const auto& [key, p] : d.partial) {
@@ -348,47 +347,46 @@ LSN LogReader::ResumeFrom() const {
     return at;
 }
 
-Slice LogReader::Payload() const {
+Slice Reader::Payload() const {
     return impl->payload;
 }
 
-uint32_t LogReader::StreamId() const {
+uint32_t Reader::StreamId() const {
     return impl->streamId;
 }
 
-Status LogReader::GetStatus() const {
+Status Reader::GetStatus() const {
     return impl->status;
 }
 
 namespace {
 
-Status validate(const SharedLogConfig& c) {
+Status validate(const Config& c) {
     if (c.Path.empty()) {
-        return Status(Status::Invalid, "SharedLog: Path is empty");
+        return Status(Status::Invalid, "Journal: Path is empty");
     }
     if (c.ChunkSize % BlockSize != 0 || c.ChunkSize < 64 * 1024) {
         return Status(Status::Invalid,
-                      "SharedLog: ChunkSize must be a multiple of 4096 and "
+                      "Journal: ChunkSize must be a multiple of 4096 and "
                       "at least 64 KiB");
     }
     if (c.SegmentSize % BlockSize != 0 || c.SegmentSize < 4ull * c.ChunkSize) {
         return Status(Status::Invalid,
-                      "SharedLog: SegmentSize must be 4096-aligned and at "
+                      "Journal: SegmentSize must be 4096-aligned and at "
                       "least four chunks");
     }
     if (c.NumChunks < 2) {
-        return Status(Status::Invalid, "SharedLog: NumChunks must be >= 2");
+        return Status(Status::Invalid, "Journal: NumChunks must be >= 2");
     }
     if (c.MinFlushInterval.count() < 0) {
-        return Status(Status::Invalid, "SharedLog: negative MinFlushInterval");
+        return Status(Status::Invalid, "Journal: negative MinFlushInterval");
     }
     return Status::OK();
 }
 
 } // namespace
 
-Stream::Stream(std::shared_ptr<SharedLog> log,
-               std::unique_ptr<StreamEntry> entry)
+Stream::Stream(std::shared_ptr<Journal> log, std::unique_ptr<StreamEntry> entry)
     : log(std::move(log)), entry(std::move(entry)) {
 }
 
@@ -408,7 +406,7 @@ Status Stream::Append(Slice payload, LSN& end) {
 }
 
 Status Stream::AppendWith(size_t size, const FillFn& fill, LSN& end) {
-    SharedLog::Impl& d = *log->impl;
+    Journal::Impl& d = *log->impl;
     const uint32_t seq = entry->txnSeq.fetch_add(1, std::memory_order_relaxed);
     const size_t maxPayload = d.geometry.MaxFragmentPayload();
     RecordSpan span{};
@@ -452,10 +450,10 @@ Status Stream::WaitDurable(LSN lsn) const {
     return log->impl->waitDurable(lsn);
 }
 
-SharedLog::SharedLog(std::unique_ptr<Impl> impl) : impl(std::move(impl)) {
+Journal::Journal(std::unique_ptr<Impl> impl) : impl(std::move(impl)) {
 }
 
-SharedLog::~SharedLog() {
+Journal::~Journal() {
     // A callback that owned the last reference ran inside fire() on a
     // flusher, which cannot join itself. A thread of its own takes the
     // Impl and the teardown; the flusher returns through fire() and
@@ -470,8 +468,7 @@ SharedLog::~SharedLog() {
     impl->shutdown();
 }
 
-Status SharedLog::Open(SharedLogConfig config,
-                       std::shared_ptr<SharedLog>& out) {
+Status Journal::Open(Config config, std::shared_ptr<Journal>& out) {
     Status s = validate(config);
     if (!s) {
         return s;
@@ -502,40 +499,40 @@ Status SharedLog::Open(SharedLogConfig config,
     for (uint32_t i = 0; i < maxInFlight; i++) {
         d.flushers.emplace_back([p = &d] { p->flusherLoop(); });
     }
-    out.reset(new SharedLog(std::move(impl)));
+    out.reset(new Journal(std::move(impl)));
     return Status::OK();
 }
 
-Status SharedLog::OpenStream(uint32_t id, std::unique_ptr<Stream>& out) {
+Status Journal::OpenStream(uint32_t id, std::unique_ptr<Stream>& out) {
     if (id == PadStreamId) {
-        return Status(Status::Invalid, "SharedLog: stream id ~0u is reserved");
+        return Status(Status::Invalid, "Journal: stream id ~0u is reserved");
     }
     Impl& d = *impl;
     auto entry = std::make_unique<StreamEntry>(id);
     std::lock_guard<std::mutex> lk(d.streamMutex);
     if (!d.openStreams.insert(id).second) {
         return Status(Status::Invalid,
-                      "SharedLog: stream " + std::to_string(id) +
+                      "Journal: stream " + std::to_string(id) +
                               " is already open");
     }
     out.reset(new Stream(shared_from_this(), std::move(entry)));
     return Status::OK();
 }
 
-Status SharedLog::NewReader(LSN from, std::unique_ptr<LogReader>& out) const {
+Status Journal::NewReader(LSN from, std::unique_ptr<Reader>& out) const {
     const Impl& d = *impl;
     if (from < d.dir->Start()) {
         return Status(Status::NotFound,
-                      "SharedLog: records below " + std::to_string(from) +
+                      "Journal: records below " + std::to_string(from) +
                               " were reclaimed");
     }
     const LSN bound = d.ring->Durable();
     if (from > bound) {
         return Status(Status::Invalid,
-                      "SharedLog: read from " + std::to_string(from) +
+                      "Journal: read from " + std::to_string(from) +
                               " is past durable " + std::to_string(bound));
     }
-    auto reader = std::make_unique<LogReader::Impl>();
+    auto reader = std::make_unique<Reader::Impl>();
     reader->log = shared_from_this();
     reader->dir = d.dir.get();
     reader->scan = d.dir->Scan(from, bound);
@@ -545,20 +542,20 @@ Status SharedLog::NewReader(LSN from, std::unique_ptr<LogReader>& out) const {
     if (!reader->valid && reader->status.ErrorCode() == Status::Corruption &&
         reader->scan->Tail() == from) {
         return Status(Status::Invalid,
-                      "SharedLog: " + std::to_string(from) +
+                      "Journal: " + std::to_string(from) +
                               " is not a record boundary");
     }
-    out.reset(new LogReader(std::move(reader)));
+    out.reset(new Reader(std::move(reader)));
     return Status::OK();
 }
 
-Status SharedLog::Rotate(LSN& newSegmentStart) {
+Status Journal::Rotate(LSN& newSegmentStart) {
     Impl& d = *impl;
     bool rotated = false;
     return d.ring->Rotate(newSegmentStart, rotated);
 }
 
-Status SharedLog::Trim(LSN keepFrom) {
+Status Journal::Trim(LSN keepFrom) {
     Impl& d = *impl;
     LSN prev = d.keepFrom.load(std::memory_order_relaxed);
     while (prev < keepFrom &&
@@ -569,22 +566,22 @@ Status SharedLog::Trim(LSN keepFrom) {
     return Status::OK();
 }
 
-uint64_t SharedLog::RetainedBytes() const {
+uint64_t Journal::RetainedBytes() const {
     const LSN durable = Durable();
     const LSN from =
             std::max(impl->keepFrom.load(std::memory_order_acquire), Start());
     return durable > from ? durable - from : 0;
 }
 
-LSN SharedLog::Durable() const {
+LSN Journal::Durable() const {
     return impl->ring->Durable();
 }
 
-LSN SharedLog::Start() const {
+LSN Journal::Start() const {
     return impl->dir->Start();
 }
 
-void SharedLog::NotifyDurable(LSN lsn, std::function<void(Status)> fn) {
+void Journal::NotifyDurable(LSN lsn, std::function<void(Status)> fn) {
     Impl& d = *impl;
     {
         std::lock_guard<std::mutex> lk(d.notifyMutex);
@@ -596,9 +593,9 @@ void SharedLog::NotifyDurable(LSN lsn, std::function<void(Status)> fn) {
     d.notifyDurable();
 }
 
-SharedLogStats SharedLog::GetStats() const {
+Stats Journal::GetStats() const {
     const Impl& d = *impl;
-    SharedLogStats s;
+    Stats s;
     d.ring->AddStats(s);
     d.dir->AddStats(s);
     s.NLeaderFlushes = d.nLeaderFlushes.load(std::memory_order_relaxed);
@@ -608,4 +605,4 @@ SharedLogStats SharedLog::GetStats() const {
     return s;
 }
 
-} // namespace magma
+} // namespace magma::journal

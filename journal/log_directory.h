@@ -2,8 +2,8 @@
 //
 // Owns the segment files (create, prewrite, recycle, reclaim), the
 // background maintenance thread, and the record scanner used both by
-// recovery and by LogReader. All file IO goes through
-// SharedLogConfig::FS.
+// recovery and by Reader. All file IO goes through
+// Config::FS.
 //
 // Directory contents:
 //   <16 hex digits>.wal     live segment, id = LSN / SegmentSize
@@ -20,12 +20,12 @@
 //    behind, which costs latency, never correctness.
 #pragma once
 
-#include "wal/shared/format.h"
+#include "journal/format.h"
 
 #include <cstdint>
 #include <memory>
 
-namespace magma::shared_log {
+namespace magma::journal::detail {
 
 // A cursor over the physical records in [from, bound), in LSN order. Read
 // only: it opens its own handles and never touches log state, so it is safe
@@ -95,7 +95,7 @@ public:
     // the config, scans for the tail, zeroes the rest of the tail's block
     // (a torn chunk's leftovers would otherwise read as a torn record in
     // front of this life's data), and picks the new epoch.
-    static Status Open(const SharedLogConfig& config,
+    static Status Open(const Config& config,
                        std::unique_ptr<LogDirectory>& out,
                        Recovery& recovery);
 
@@ -130,7 +130,7 @@ public:
     // Oldest LSN that may still hold a record on disk.
     LSN Start() const;
 
-    void AddStats(SharedLogStats& stats) const;
+    void AddStats(Stats& stats) const;
 
 private:
     struct Impl; // segment fd table, recycle pool, maintenance thread
@@ -138,4 +138,4 @@ private:
     std::unique_ptr<Impl> impl;
 };
 
-} // namespace magma::shared_log
+} // namespace magma::journal::detail

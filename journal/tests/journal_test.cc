@@ -1,5 +1,5 @@
-#include "wal/shared/shared_log.h"
-#include "wal/shared/tests/test_util.h"
+#include "journal/journal.h"
+#include "journal/tests/test_util.h"
 
 #include <atomic>
 #include <chrono>
@@ -7,19 +7,20 @@
 #include <thread>
 
 using namespace magma;
-using namespace magma::shared_log;
-using namespace magma::shared_log::test;
+using namespace magma::journal;
+using namespace magma::journal::detail;
+using namespace magma::journal::detail::test;
 using namespace std::chrono_literals;
 
-class SharedLogTest : public LogTest {
+class JournalTest : public LogTest {
 protected:
-    std::shared_ptr<SharedLog> open() {
-        std::shared_ptr<SharedLog> log;
-        Status s = SharedLog::Open(config, log);
+    std::shared_ptr<Journal> open() {
+        std::shared_ptr<Journal> log;
+        Status s = Journal::Open(config, log);
         EXPECT_TRUE(s) << s.String();
         return log;
     }
-    std::unique_ptr<Stream> stream(SharedLog& log, uint32_t id) {
+    std::unique_ptr<Stream> stream(Journal& log, uint32_t id) {
         std::unique_ptr<Stream> s;
         Status st = log.OpenStream(id, s);
         EXPECT_TRUE(st) << st.String();
@@ -38,27 +39,27 @@ protected:
     }
 };
 
-TEST_F(SharedLogTest, OpenValidatesTheConfig) {
-    std::shared_ptr<SharedLog> log;
-    SharedLogConfig bad = config;
+TEST_F(JournalTest, OpenValidatesTheConfig) {
+    std::shared_ptr<Journal> log;
+    Config bad = config;
     bad.ChunkSize = 64 * 1024 + 8;
-    EXPECT_EQ(Status::Invalid, SharedLog::Open(bad, log).ErrorCode());
+    EXPECT_EQ(Status::Invalid, Journal::Open(bad, log).ErrorCode());
     bad = config;
     bad.ChunkSize = 4096;
-    EXPECT_EQ(Status::Invalid, SharedLog::Open(bad, log).ErrorCode());
+    EXPECT_EQ(Status::Invalid, Journal::Open(bad, log).ErrorCode());
     bad = config;
     bad.SegmentSize = 3 * config.ChunkSize;
-    EXPECT_EQ(Status::Invalid, SharedLog::Open(bad, log).ErrorCode());
+    EXPECT_EQ(Status::Invalid, Journal::Open(bad, log).ErrorCode());
     bad = config;
     bad.NumChunks = 1;
-    EXPECT_EQ(Status::Invalid, SharedLog::Open(bad, log).ErrorCode());
+    EXPECT_EQ(Status::Invalid, Journal::Open(bad, log).ErrorCode());
     bad = config;
     bad.Path.clear();
-    EXPECT_EQ(Status::Invalid, SharedLog::Open(bad, log).ErrorCode());
+    EXPECT_EQ(Status::Invalid, Journal::Open(bad, log).ErrorCode());
     EXPECT_FALSE(log);
 }
 
-TEST_F(SharedLogTest, LoneWriterIsItsOwnLeader) {
+TEST_F(JournalTest, LoneWriterIsItsOwnLeader) {
     auto log = open();
     auto s = stream(*log, 1);
     EXPECT_EQ(0u, s->Tail());
@@ -84,7 +85,7 @@ TEST_F(SharedLogTest, LoneWriterIsItsOwnLeader) {
     EXPECT_EQ(1u, log->GetStats().NChunkWrites);
 }
 
-TEST_F(SharedLogTest, BackgroundFlushersWriteWithoutAWaiter) {
+TEST_F(JournalTest, BackgroundFlushersWriteWithoutAWaiter) {
     auto log = open();
     auto s = stream(*log, 1);
     LSN end = 0;
@@ -94,7 +95,7 @@ TEST_F(SharedLogTest, BackgroundFlushersWriteWithoutAWaiter) {
     EXPECT_EQ(1u, log->GetStats().NChunkWrites);
 }
 
-TEST_F(SharedLogTest, GroupCommitAcrossThreadsAndStreams) {
+TEST_F(JournalTest, GroupCommitAcrossThreadsAndStreams) {
     constexpr int Streams = 8;
     constexpr int ThreadsPerStream = 8;
     constexpr int Appends = 25;
@@ -148,7 +149,7 @@ TEST_F(SharedLogTest, GroupCommitAcrossThreadsAndStreams) {
     EXPECT_EQ(maxEnd.load(), maxTail);
 }
 
-TEST_F(SharedLogTest, WriteFailureFailsTheLogForGood) {
+TEST_F(JournalTest, WriteFailureFailsTheLogForGood) {
     auto log = open();
     auto s = stream(*log, 1);
     LSN end = 0;
@@ -168,7 +169,7 @@ TEST_F(SharedLogTest, WriteFailureFailsTheLogForGood) {
     EXPECT_EQ(frozen, log->Durable());
 }
 
-TEST_F(SharedLogTest, AStreamHasOneOwnerAtATime) {
+TEST_F(JournalTest, AStreamHasOneOwnerAtATime) {
     auto log = open();
     auto s = stream(*log, 1);
     std::unique_ptr<Stream> again;
@@ -181,7 +182,7 @@ TEST_F(SharedLogTest, AStreamHasOneOwnerAtATime) {
     ASSERT_TRUE(log->OpenStream(1, again));
 }
 
-TEST_F(SharedLogTest, DestructorDrainsEverythingAppended) {
+TEST_F(JournalTest, DestructorDrainsEverythingAppended) {
     LSN last = 0;
     {
         auto log = open();
@@ -207,7 +208,7 @@ TEST_F(SharedLogTest, DestructorDrainsEverythingAppended) {
     EXPECT_EQ(st.Durable, log->Durable());
 }
 
-TEST_F(SharedLogTest, LargePayloadsAreFragmented) {
+TEST_F(JournalTest, LargePayloadsAreFragmented) {
     auto log = open();
     auto s = stream(*log, 0);
     const size_t maxPayload = geometry().MaxFragmentPayload();
@@ -219,7 +220,7 @@ TEST_F(SharedLogTest, LargePayloadsAreFragmented) {
     EXPECT_GT(end, SegmentHeaderSize + 2 * maxPayload);
 }
 
-TEST_F(SharedLogTest, ManyStreamsAreOpenAtOnce) {
+TEST_F(JournalTest, ManyStreamsAreOpenAtOnce) {
     auto log = open();
     std::vector<std::unique_ptr<Stream>> streams;
     for (uint32_t i = 0; i < 300; i++) {
@@ -230,7 +231,7 @@ TEST_F(SharedLogTest, ManyStreamsAreOpenAtOnce) {
         ASSERT_TRUE(s->Append("x", end));
     }
     ASSERT_TRUE(streams.back()->WaitDurable(end));
-    std::unique_ptr<LogReader> r;
+    std::unique_ptr<Reader> r;
     ASSERT_TRUE(log->NewReader(log->Start(), r));
     std::set<uint32_t> seen;
     for (; r->Valid(); r->Next()) {
@@ -240,7 +241,7 @@ TEST_F(SharedLogTest, ManyStreamsAreOpenAtOnce) {
     EXPECT_EQ(300u, seen.size());
 }
 
-TEST_F(SharedLogTest, ReclaimKeepsTheSegmentHoldingTheLastDurableByte) {
+TEST_F(JournalTest, ReclaimKeepsTheSegmentHoldingTheLastDurableByte) {
     // Only WaitDurable seals, so chunk sizes are exactly what the test
     // appends between waits.
     config.MinFlushInterval = std::chrono::seconds(30);
@@ -250,8 +251,8 @@ TEST_F(SharedLogTest, ReclaimKeepsTheSegmentHoldingTheLastDurableByte) {
     const std::string step(BlockSize - 2 * RecordHeaderSize, 'x');
     const std::string block(BlockSize - RecordHeaderSize, 'x');
     {
-        std::shared_ptr<SharedLog> log;
-        ASSERT_TRUE(SharedLog::Open(config, log));
+        std::shared_ptr<Journal> log;
+        ASSERT_TRUE(Journal::Open(config, log));
         std::unique_ptr<Stream> a;
         ASSERT_TRUE(log->OpenStream(0, a));
         LSN end = 0;
@@ -281,7 +282,7 @@ TEST_F(SharedLogTest, ReclaimKeepsTheSegmentHoldingTheLastDurableByte) {
                              std::chrono::milliseconds(500)));
         setWrite(ErrInjectionOps::TestWrite);
     }
-    std::shared_ptr<SharedLog> log;
-    ASSERT_TRUE(SharedLog::Open(config, log));
+    std::shared_ptr<Journal> log;
+    ASSERT_TRUE(Journal::Open(config, log));
     EXPECT_GE(log->Durable(), segmentEnd) << "LSNs never go backwards";
 }

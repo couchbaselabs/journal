@@ -1,8 +1,8 @@
 // NotifyDurable: each callback fires exactly once, in LSN order within one
 // drain, from whichever thread publishes or registers, without opening the
 // batch window.
-#include "wal/shared/shared_log.h"
-#include "wal/shared/tests/test_util.h"
+#include "journal/journal.h"
+#include "journal/tests/test_util.h"
 
 #include <atomic>
 #include <chrono>
@@ -12,19 +12,20 @@
 #include <vector>
 
 using namespace magma;
-using namespace magma::shared_log;
-using namespace magma::shared_log::test;
+using namespace magma::journal;
+using namespace magma::journal::detail;
+using namespace magma::journal::detail::test;
 using namespace std::chrono_literals;
 
 class NotifyTest : public LogTest {
 protected:
-    std::shared_ptr<SharedLog> open() {
-        std::shared_ptr<SharedLog> log;
-        Status s = SharedLog::Open(config, log);
+    std::shared_ptr<Journal> open() {
+        std::shared_ptr<Journal> log;
+        Status s = Journal::Open(config, log);
         EXPECT_TRUE(s) << s.String();
         return log;
     }
-    std::unique_ptr<Stream> stream(SharedLog& log, uint32_t id) {
+    std::unique_ptr<Stream> stream(Journal& log, uint32_t id) {
         std::unique_ptr<Stream> s;
         Status st = log.OpenStream(id, s);
         EXPECT_TRUE(st) << st.String();
@@ -205,7 +206,7 @@ TEST_F(NotifyTest, DestructorFiresCancelledForACallbackRegisteredByAnother) {
     std::optional<Status> outer, inner;
     // The log is under destruction when outer runs; a raw pointer is the
     // only way left to reach it.
-    SharedLog* raw = log.get();
+    Journal* raw = log.get();
     log->NotifyDurable(never, [&](Status st) {
         outer = st;
         raw->NotifyDurable(never, [&](Status later) { inner = later; });

@@ -7,9 +7,9 @@
 // the log at random, and sometimes kills the child right after Rotate
 // returns (the marker is most likely not durable) or once the marker's chunk
 // is durable.
-#include "wal/shared/log_directory.h"
-#include "wal/shared/shared_log.h"
-#include "wal/shared/tests/test_util.h"
+#include "journal/journal.h"
+#include "journal/log_directory.h"
+#include "journal/tests/test_util.h"
 
 #include <sys/mman.h>
 #include <sys/wait.h>
@@ -22,8 +22,9 @@
 #include <thread>
 
 using namespace magma;
-using namespace magma::shared_log;
-using namespace magma::shared_log::test;
+using namespace magma::journal;
+using namespace magma::journal::detail;
+using namespace magma::journal::detail::test;
 using namespace std::chrono_literals;
 
 namespace {
@@ -80,7 +81,7 @@ struct Seen {
 // For a failure report: the logical records around the gap and every
 // physical record the scanner finds in that LSN range. Opens the directory
 // itself, so the log must be closed.
-std::string describeGap(const SharedLogConfig& config,
+std::string describeGap(const Config& config,
                         const std::vector<Seen>& seen,
                         size_t k) {
     std::string out;
@@ -126,11 +127,11 @@ std::string describeGap(const SharedLogConfig& config,
 
 // Highest seq per stream already in the log, NoSeq where a stream has
 // none. Runs before any writer, so no trim can reclaim under the reader.
-bool lastSeqs(SharedLog& log, uint64_t (&last)[Streams]) {
+bool lastSeqs(Journal& log, uint64_t (&last)[Streams]) {
     for (auto& l : last) {
         l = NoSeq;
     }
-    std::unique_ptr<LogReader> r;
+    std::unique_ptr<Reader> r;
     if (!log.NewReader(log.Start(), r)) {
         return false;
     }
@@ -145,9 +146,9 @@ bool lastSeqs(SharedLog& log, uint64_t (&last)[Streams]) {
     return bool(r->GetStatus());
 }
 
-void childMain(const SharedLogConfig& config, Shared& shared, unsigned seed) {
-    std::shared_ptr<SharedLog> log;
-    if (!SharedLog::Open(config, log)) {
+void childMain(const Config& config, Shared& shared, unsigned seed) {
+    std::shared_ptr<Journal> log;
+    if (!Journal::Open(config, log)) {
         shared.childError = 1;
         _exit(0);
     }
@@ -252,7 +253,7 @@ protected:
 
 TEST_F(CrashTest, EveryAcknowledgedRecordSurvivesARandomCrash) {
     int iterations = 20;
-    if (const char* env = getenv("SHARED_LOG_CRASH_ITERATIONS")) {
+    if (const char* env = getenv("JOURNAL_CRASH_ITERATIONS")) {
         iterations = std::atoi(env);
     }
     auto* shared = static_cast<Shared*>(mmap(nullptr,
@@ -284,11 +285,11 @@ TEST_F(CrashTest, EveryAcknowledgedRecordSurvivesARandomCrash) {
         ASSERT_TRUE(WIFEXITED(status) && WEXITSTATUS(status) == 0) << status;
         ASSERT_EQ(0, shared->childError.load()) << "iteration " << iter;
 
-        std::shared_ptr<SharedLog> log;
-        Status s = SharedLog::Open(config, log);
+        std::shared_ptr<Journal> log;
+        Status s = Journal::Open(config, log);
         ASSERT_TRUE(s) << s.String() << " iteration " << iter;
         std::vector<Seen> perStream[Streams];
-        std::unique_ptr<LogReader> r;
+        std::unique_ptr<Reader> r;
         ASSERT_TRUE(log->NewReader(log->Start(), r));
         for (; r->Valid(); r->Next()) {
             int stream = -1;

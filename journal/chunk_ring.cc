@@ -1,11 +1,11 @@
-#include "wal/shared/chunk_ring.h"
+#include "journal/chunk_ring.h"
 
 #include <cassert>
 #include <cstdlib>
 #include <cstring>
 #include <thread>
 
-namespace magma::shared_log {
+namespace magma::journal::detail {
 
 namespace {
 
@@ -564,7 +564,7 @@ bool ChunkRing::Drained() const {
            (st == Active && c.committed.load(std::memory_order_acquire) == 0);
 }
 
-void ChunkRing::AddStats(SharedLogStats& s) const {
+void ChunkRing::AddStats(Stats& s) const {
     const Counters& k = *counters;
     for (const Counters::AppendStripe& a : k.appends) {
         s.NAppends += a.nAppends.load(std::memory_order_relaxed);
@@ -585,4 +585,4 @@ void ChunkRing::AddStats(SharedLogStats& s) const {
     s.Durable = Durable();
 }
 
-} // namespace magma::shared_log
+} // namespace magma::journal::detail

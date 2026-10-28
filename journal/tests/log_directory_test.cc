@@ -1,11 +1,12 @@
-#include "wal/shared/log_directory.h"
-#include "wal/shared/tests/test_util.h"
+#include "journal/log_directory.h"
+#include "journal/tests/test_util.h"
 
 #include <atomic>
 
 using namespace magma;
-using namespace magma::shared_log;
-using namespace magma::shared_log::test;
+using namespace magma::journal;
+using namespace magma::journal::detail;
+using namespace magma::journal::detail::test;
 
 class LogDirectoryTest : public LogTest {
 protected:
@@ -65,7 +66,7 @@ TEST_F(LogDirectoryTest, WriteCreatesTheSegmentWithAValidHeader) {
                        SegmentHeaderSize + BlockSize,
                        2 * BlockSize));
 
-    SharedLogStats s;
+    Stats s;
     d->AddStats(s);
     EXPECT_EQ(2u, s.NSegmentsCreated);
     EXPECT_EQ(2u, s.NChunkWrites);
@@ -88,7 +89,7 @@ TEST_F(LogDirectoryTest, DurabilityModeSelectsDSyncOpenOrExplicitSync) {
         return ErrInjectionOps::TestOpen(f, flags);
     };
 
-    config.Durability = WALDurability::FDataSync;
+    config.Durability = Durability::FDataSync;
     auto d = open();
     syncs = 0;
     ASSERT_TRUE(d->Write(SegmentHeaderSize, block('a')));
@@ -98,7 +99,7 @@ TEST_F(LogDirectoryTest, DurabilityModeSelectsDSyncOpenOrExplicitSync) {
     EXPECT_EQ(0, dsyncOpens.load());
     d.reset();
 
-    config.Durability = WALDurability::DSync;
+    config.Durability = Durability::DSync;
     config.Path = dir + "-dsync";
     d = open();
     syncs = 0;

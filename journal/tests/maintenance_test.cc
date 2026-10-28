@@ -1,13 +1,14 @@
-#include "wal/shared/log_directory.h"
-#include "wal/shared/tests/test_util.h"
+#include "journal/log_directory.h"
+#include "journal/tests/test_util.h"
 
 #include <atomic>
 #include <chrono>
 #include <thread>
 
 using namespace magma;
-using namespace magma::shared_log;
-using namespace magma::shared_log::test;
+using namespace magma::journal;
+using namespace magma::journal::detail;
+using namespace magma::journal::detail::test;
 using namespace std::chrono_literals;
 
 // The maintenance thread: prepare-ahead, the recycle pool and reclaim.
@@ -19,8 +20,8 @@ protected:
         EXPECT_TRUE(s) << s.String();
         return d;
     }
-    SharedLogStats stats(const LogDirectory& d) {
-        SharedLogStats s;
+    Stats stats(const LogDirectory& d) {
+        Stats s;
         d.AddStats(s);
         return s;
     }

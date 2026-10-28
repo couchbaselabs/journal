@@ -1,4 +1,4 @@
-#include "wal/shared/format.h"
+#include "journal/format.h"
 
 #include <gtest/gtest.h>
 #include <platform/crc32c.h>
@@ -8,7 +8,8 @@
 #include <vector>
 
 using namespace magma;
-using namespace magma::shared_log;
+using namespace magma::journal;
+using namespace magma::journal::detail;
 
 TEST(Crc32cTest, StandardCheckValue) {
     EXPECT_EQ(0xe3069283u,

@@ -18,7 +18,7 @@
 #include <climits>
 #endif
 
-namespace magma::shared_log {
+namespace magma::journal::detail {
 
 class WakeWord {
 public:
@@ -74,4 +74,4 @@ private:
 
 static_assert(sizeof(std::atomic<uint32_t>) == 4);
 
-} // namespace magma::shared_log
+} // namespace magma::journal::detail

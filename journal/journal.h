@@ -1,12 +1,13 @@
-// SharedLog: one write-ahead log per magma instance, shared by its kvstores.
+// Journal: a durable, append-only log that many independent writers share.
 //
-// Each kvstore owns a Stream whose id is the kvstore id. Appends from every
-// stream land in one ring of in-memory chunks with a single atomic
+// Each writer appends through a Stream with an id of its choosing. Appends from
+// every stream land in one ring of in-memory chunks with a single atomic
 // reservation, and one device write makes every append in that chunk durable
 // (group commit). Durability is published strictly in LSN order, so Durable()
-// >= x means every byte below x is on disk.
+// >= x means every byte below x is on disk. Magma's shared WAL is built on it,
+// one stream per instance.
 //
-// This is the only header callers include. Everything under wal/shared/
+// This is the only header callers include. Everything under journal/
 // other than this file is internal.
 #pragma once
 
@@ -20,14 +21,14 @@
 #include <memory>
 #include <string>
 
-namespace magma {
+namespace magma::journal {
 
 // Byte position in the log's single address space. Monotonic across
 // restarts. The difference of two LSNs is a byte count (including up to
 // 4 KiB of padding per flush).
 using LSN = uint64_t;
 
-enum class WALDurability {
+enum class Durability {
     // Segment files are opened O_DSYNC (with O_DIRECT when UseDirectIO), so
     // each chunk write is durable when pwrite returns. On Linux this is the
     // same kernel path as pwritev2(RWF_DSYNC): FUA where the device has it,
@@ -38,7 +39,7 @@ enum class WALDurability {
     FDataSync,
 };
 
-struct SharedLogConfig {
+struct Config {
     // Directory holding the segment files. Created if missing.
     std::string Path;
     // Injection point for file IO. Tests pass TestFileSystem to fail or
@@ -59,7 +60,7 @@ struct SharedLogConfig {
     // NumChunks - 1.
     uint32_t NumFlushers{4};
     bool UseDirectIO{true};
-    WALDurability Durability{WALDurability::DSync};
+    Durability Durability{Durability::DSync};
 
     // Background flushers hold a chunk open this long so concurrent commits
     // share one write. A waiter in WaitDurable never waits for the window.
@@ -94,7 +95,7 @@ enum class RecoveryStop {
     SegmentGap,
 };
 
-struct SharedLogStats {
+struct Stats {
     uint64_t NAppends{0};
     uint64_t NAppendBytes{0}; // including headers and alignment
     uint64_t NChunkWrites{0};
@@ -125,18 +126,18 @@ struct SharedLogStats {
     RecoveryStop RecoveryStopReason{RecoveryStop::EmptyLog};
 };
 
-namespace shared_log {
+namespace detail {
 struct StreamEntry;
 }
 
-class SharedLog;
-class LogReader;
+class Journal;
+class Reader;
 
-// One instance's view of the shared log. Created by SharedLog::OpenStream.
+// One writer's view of the journal. Created by Journal::OpenStream.
 // Thread-safe: any number of threads may Append to one stream.
 //
 // Destroying a Stream closes it: its id may be opened again. Its records stay
-// in the log until SharedLog::Trim passes them.
+// in the log until Journal::Trim passes them.
 class Stream {
 public:
     ~Stream();
@@ -178,32 +179,32 @@ public:
     // Returns once Durable() >= lsn. The caller becomes the flush leader when
     // no flush is running, so a lone writer pays exactly one device write,
     // and then runs the NotifyDurable callbacks its write satisfied (see
-    // SharedLog::NotifyDurable for what that allows). After a write error the
+    // Journal::NotifyDurable for what that allows). After a write error the
     // log is failed for good: Durable() stops and this returns the latched
     // error instead of pretending the data is safe.
     Status WaitDurable(LSN lsn) const;
 
 private:
-    friend class SharedLog;
-    Stream(std::shared_ptr<SharedLog> log,
-           std::unique_ptr<shared_log::StreamEntry> entry);
+    friend class Journal;
+    Stream(std::shared_ptr<Journal> log,
+           std::unique_ptr<detail::StreamEntry> entry);
 
     // Keeps the log alive for as long as any stream exists, so a Stream can
     // never outlive the log it points into.
-    std::shared_ptr<SharedLog> log;
-    std::unique_ptr<shared_log::StreamEntry> entry;
+    std::shared_ptr<Journal> log;
+    std::unique_ptr<detail::StreamEntry> entry;
 };
 
 // Pull cursor over every stream's logical records, fragments reassembled
-// (SharedLog::NewReader). Records come in LSN order of their End(), where a
+// (Journal::NewReader). Records come in LSN order of their End(), where a
 // fragmented record completes.
 // Read-only: it never changes log state, and it is safe while other threads
 // append. Holds the log alive.
-class LogReader {
+class Reader {
 public:
-    ~LogReader();
-    LogReader(const LogReader&) = delete;
-    LogReader& operator=(const LogReader&) = delete;
+    ~Reader();
+    Reader(const Reader&) = delete;
+    Reader& operator=(const Reader&) = delete;
 
     bool Valid() const;
     void Next();
@@ -232,26 +233,26 @@ public:
     Status GetStatus() const;
 
 private:
-    friend class SharedLog;
+    friend class Journal;
     struct Impl;
-    explicit LogReader(std::unique_ptr<Impl> impl);
+    explicit Reader(std::unique_ptr<Impl> impl);
     std::unique_ptr<Impl> impl;
 };
 
-class SharedLog : public std::enable_shared_from_this<SharedLog> {
+class Journal : public std::enable_shared_from_this<Journal> {
 public:
     // Recovers the existing log in config.Path (finds the tail, starts a new
     // epoch), then starts the flusher and segment-maintenance threads.
-    static Status Open(SharedLogConfig config, std::shared_ptr<SharedLog>& out);
+    static Status Open(Config config, std::shared_ptr<Journal>& out);
 
     // Runs when the last Stream and the last caller reference are gone.
     // Writes out everything appended, then joins the threads. When the
     // last reference is a NotifyDurable callback's capture, dropped on the
     // flusher running it, the teardown finishes on a detached thread
     // after the destructor has returned.
-    ~SharedLog();
-    SharedLog(const SharedLog&) = delete;
-    SharedLog& operator=(const SharedLog&) = delete;
+    ~Journal();
+    Journal(const Journal&) = delete;
+    Journal& operator=(const Journal&) = delete;
 
     // Opens stream `id`. Ids are the caller's, nothing about them is
     // persisted, and records carry them, so the same id replays the same
@@ -266,7 +267,7 @@ public:
     // End returned by Append or a reader, or Start(). NotFound when
     // from < Start(): those records were reclaimed. Invalid when from is
     // not a record boundary or is past Durable().
-    Status NewReader(LSN from, std::unique_ptr<LogReader>& out) const;
+    Status NewReader(LSN from, std::unique_ptr<Reader>& out) const;
 
     // Ends the current segment early: seals the active chunk with an
     // end-of-segment marker and starts the next chunk at the first record
@@ -328,13 +329,13 @@ public:
     // or a waiter does. WaitDurable stays the "blocked, flush now" path.
     void NotifyDurable(LSN lsn, std::function<void(Status)> fn);
 
-    SharedLogStats GetStats() const;
+    Stats GetStats() const;
 
 private:
     friend class Stream;
     struct Impl;
-    explicit SharedLog(std::unique_ptr<Impl> impl);
+    explicit Journal(std::unique_ptr<Impl> impl);
     std::unique_ptr<Impl> impl;
 };
 
-} // namespace magma
+} // namespace magma::journal

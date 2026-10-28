@@ -1,8 +1,8 @@
-// shared_log_bench: N writer threads over M streams, each appending a
+// journal_bench: N writer threads over M streams, each appending a
 // payload and waiting for durability, as magma's SharedWAL does per
 // WriteDocs. Reports throughput, syncs per second and commit latency
 // percentiles, plus the flush-path breakdown from GetStats.
-#include "wal/shared/shared_log.h"
+#include "journal/journal.h"
 
 #include <sys/resource.h>
 
@@ -18,12 +18,13 @@
 #include <vector>
 
 using namespace magma;
+using namespace magma::journal;
 using Clock = std::chrono::steady_clock;
 
 namespace {
 
 struct Args {
-    std::string path = "/tmp/shared_log_bench";
+    std::string path = "/tmp/journal_bench";
     int threads = 32;
     int streams = 32;
     int size = 16 * 1024;
@@ -86,7 +87,7 @@ uint64_t cpuUs() {
 
 void usage() {
     fprintf(stderr,
-            "shared_log_bench [--path P] [--threads N] [--streams M] "
+            "journal_bench [--path P] [--threads N] [--streams M] "
             "[--size BYTES] [--seconds S] [--warmup-s S] [--no-sync-on-commit] "
             "[--segment-mb N] [--chunk-kb N] [--nchunks N] [--flushers N] "
             "[--flush-us N] [--min-flush-kb N] [--no-dio] [--fdatasync] "
@@ -149,21 +150,20 @@ int main(int argc, char** argv) {
         std::filesystem::remove_all(a.path, ec);
     }
 
-    SharedLogConfig cfg;
+    Config cfg;
     cfg.Path = a.path;
     cfg.SegmentSize = a.segmentMB << 20;
     cfg.ChunkSize = a.chunkKB << 10;
     cfg.NumChunks = a.numChunks;
     cfg.NumFlushers = a.flushers;
     cfg.UseDirectIO = a.directIO;
-    cfg.Durability =
-            a.fdatasync ? WALDurability::FDataSync : WALDurability::DSync;
+    cfg.Durability = a.fdatasync ? Durability::FDataSync : Durability::DSync;
     cfg.MinFlushInterval = std::chrono::microseconds(a.flushUs);
     cfg.MinFlushBytes = a.minFlushKB << 10;
     cfg.PrewriteSegments = a.prewrite;
 
-    std::shared_ptr<SharedLog> log;
-    Status s = SharedLog::Open(cfg, log);
+    std::shared_ptr<Journal> log;
+    Status s = Journal::Open(cfg, log);
     if (!s) {
         fprintf(stderr, "open: %s\n", s.String().c_str());
         return 2;

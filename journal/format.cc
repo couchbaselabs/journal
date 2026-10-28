@@ -1,11 +1,11 @@
-#include "wal/shared/format.h"
+#include "journal/format.h"
 
 #include <platform/crc32c.h>
 
 #include <algorithm>
 #include <cstring>
 
-namespace magma::shared_log {
+namespace magma::journal::detail {
 
 namespace {
 
@@ -220,4 +220,4 @@ Status CheckSegmentHeader(const SegmentHeader& header,
     return Status::OK();
 }
 
-} // namespace magma::shared_log
+} // namespace magma::journal::detail

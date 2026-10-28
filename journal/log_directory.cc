@@ -1,6 +1,6 @@
-#include "wal/shared/log_directory.h"
+#include "journal/log_directory.h"
 
-#include "wal/shared/chunk_ring.h"
+#include "journal/chunk_ring.h"
 
 #include <algorithm>
 #include <atomic>
@@ -13,7 +13,7 @@
 #include <thread>
 #include <vector>
 
-namespace magma::shared_log {
+namespace magma::journal::detail {
 
 namespace {
 
@@ -355,7 +355,7 @@ LSN Scanner::NextBase() const {
 }
 
 struct LogDirectory::Impl {
-    SharedLogConfig config;
+    Config config;
     Geometry geometry;
     std::string dir;
     std::unique_ptr<Directory> dirHandle;
@@ -580,7 +580,7 @@ int LogDirectory::Impl::writeFlags() const {
     if (config.UseDirectIO) {
         flags |= File::DirectIO;
     }
-    if (config.Durability == WALDurability::DSync) {
+    if (config.Durability == Durability::DSync) {
         flags |= File::DSyncIO;
     }
     return flags;
@@ -827,7 +827,7 @@ LogDirectory::~LogDirectory() {
     }
 }
 
-Status LogDirectory::Open(const SharedLogConfig& config,
+Status LogDirectory::Open(const Config& config,
                           std::unique_ptr<LogDirectory>& out,
                           Recovery& recovery) {
     auto impl = std::make_unique<Impl>();
@@ -954,7 +954,7 @@ Status LogDirectory::Write(LSN lsn, Slice bytes) {
     }
     const auto t1 = Clock::now();
     bump(d.writeUsMax, d.writeUsTotal, usSince(t0));
-    if (d.config.Durability == WALDurability::FDataSync) {
+    if (d.config.Durability == Durability::FDataSync) {
         s = f->Sync();
         if (!s) {
             return s;
@@ -979,7 +979,7 @@ LSN LogDirectory::Start() const {
            SegmentHeaderSize;
 }
 
-void LogDirectory::AddStats(SharedLogStats& s) const {
+void LogDirectory::AddStats(Stats& s) const {
     const Impl& d = *impl;
     s.NChunkWrites += d.nChunkWrites.load(std::memory_order_relaxed);
     s.NWriteBytes += d.nWriteBytes.load(std::memory_order_relaxed);
@@ -998,4 +998,4 @@ void LogDirectory::AddStats(SharedLogStats& s) const {
     s.Start = Start();
 }
 
-} // namespace magma::shared_log
+} // namespace magma::journal::detail

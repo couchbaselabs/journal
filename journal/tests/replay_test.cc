@@ -1,6 +1,6 @@
-#include "wal/shared/log_directory.h"
-#include "wal/shared/shared_log.h"
-#include "wal/shared/tests/test_util.h"
+#include "journal/journal.h"
+#include "journal/log_directory.h"
+#include "journal/tests/test_util.h"
 
 #include <algorithm>
 #include <atomic>
@@ -10,8 +10,9 @@
 #include <thread>
 
 using namespace magma;
-using namespace magma::shared_log;
-using namespace magma::shared_log::test;
+using namespace magma::journal;
+using namespace magma::journal::detail;
+using namespace magma::journal::detail::test;
 using namespace std::chrono_literals;
 
 // Reading back, trimming, and what survives a restart.
@@ -24,13 +25,13 @@ protected:
         uint32_t stream;
     };
 
-    std::shared_ptr<SharedLog> open() {
-        std::shared_ptr<SharedLog> log;
-        Status s = SharedLog::Open(config, log);
+    std::shared_ptr<Journal> open() {
+        std::shared_ptr<Journal> log;
+        Status s = Journal::Open(config, log);
         EXPECT_TRUE(s) << s.String();
         return log;
     }
-    std::unique_ptr<Stream> stream(SharedLog& log, uint32_t id) {
+    std::unique_ptr<Stream> stream(Journal& log, uint32_t id) {
         std::unique_ptr<Stream> s;
         Status st = log.OpenStream(id, s);
         EXPECT_TRUE(st) << st.String();
@@ -45,7 +46,7 @@ protected:
         return end;
     }
     std::vector<Rec> collect(Status st,
-                             std::unique_ptr<LogReader>& r,
+                             std::unique_ptr<Reader>& r,
                              Status* status) {
         std::vector<Rec> out;
         if (st) {
@@ -64,14 +65,14 @@ protected:
         }
         return out;
     }
-    std::vector<Rec> readLog(const SharedLog& log,
+    std::vector<Rec> readLog(const Journal& log,
                              LSN from,
                              Status* status = nullptr) {
-        std::unique_ptr<LogReader> r;
+        std::unique_ptr<Reader> r;
         return collect(log.NewReader(from, r), r, status);
     }
     // One stream's records, as the log reader yields them.
-    std::vector<Rec> readStream(const SharedLog& log,
+    std::vector<Rec> readStream(const Journal& log,
                                 uint32_t id,
                                 LSN from,
                                 Status* status = nullptr) {
@@ -224,7 +225,7 @@ TEST_F(ReplayTest, ReaderRejectsBadStartPoints) {
     EXPECT_EQ(Status::Invalid, st.ErrorCode()) << "past durable";
 }
 
-TEST_F(ReplayTest, LogReaderYieldsEveryStreamInLsnOrder) {
+TEST_F(ReplayTest, ReaderYieldsEveryStreamInLsnOrder) {
     auto log = open();
     auto a = stream(*log, 0);
     auto b = stream(*log, 1);
@@ -286,7 +287,7 @@ TEST_F(ReplayTest, LogReaderYieldsEveryStreamInLsnOrder) {
     EXPECT_EQ(summary(after), summary(readLog(*log, from)));
 }
 
-TEST_F(ReplayTest, LogReaderReassemblesFragmentsInterleavedAcrossStreams) {
+TEST_F(ReplayTest, ReaderReassemblesFragmentsInterleavedAcrossStreams) {
     {
         auto log = open();
         auto a = stream(*log, 0);
@@ -363,7 +364,7 @@ TEST_F(ReplayTest, IdsNeverRegisteredBeforeARestartReplayUnderTheSameIds) {
     EXPECT_EQ(1u, log->GetStats().NAppends);
 }
 
-TEST_F(ReplayTest, LogReaderIsBoundedByDurableAtCreationAndIsReadOnly) {
+TEST_F(ReplayTest, ReaderIsBoundedByDurableAtCreationAndIsReadOnly) {
     auto log = open();
     auto a = stream(*log, 0);
     auto b = stream(*log, 1);
@@ -371,7 +372,7 @@ TEST_F(ReplayTest, LogReaderIsBoundedByDurableAtCreationAndIsReadOnly) {
     LSN two = append(*b, "two");
     auto before = log->GetStats();
 
-    std::unique_ptr<LogReader> r;
+    std::unique_ptr<Reader> r;
     ASSERT_TRUE(log->NewReader(log->Start(), r));
     append(*a, "three");
     append(*b, "four");
@@ -548,7 +549,7 @@ TEST_F(ReplayTest, ResumeFromRestartsAReaderWithoutLosingARecord) {
     ASSERT_TRUE(waitFor([&] {
         return log->Durable() > bigBegin && log->Durable() < bigEnd;
     }));
-    std::unique_ptr<LogReader> straddling;
+    std::unique_ptr<Reader> straddling;
     ASSERT_TRUE(log->NewReader(log->Start(), straddling));
     append(*b, "b3");
 
@@ -559,7 +560,7 @@ TEST_F(ReplayTest, ResumeFromRestartsAReaderWithoutLosingARecord) {
         LSN lastEnd;
         std::vector<Rec> consumed;
     };
-    auto checkpoints = [&](LogReader& r) {
+    auto checkpoints = [&](Reader& r) {
         std::vector<Checkpoint> out;
         std::vector<Rec> consumed;
         LSN lastEnd = 0;
@@ -709,7 +710,7 @@ TEST_F(ReplayTest, AFailedFillLeavesNoRecordAndTheLogUsable) {
             ends.push_back(append(*s, "after " + std::to_string(ends.size())));
         }
 
-        std::unique_ptr<LogReader> r;
+        std::unique_ptr<Reader> r;
         ASSERT_TRUE(log->NewReader(log->Start(), r));
         std::vector<std::string> got;
         for (; r->Valid(); r->Next()) {
@@ -796,7 +797,7 @@ TEST_F(ReplayTest, RecordsOnBothSidesOfARotationReplayInOrder) {
         put(*b, std::string(geometry().MaxFragmentPayload() + 10, 'G'), true);
         put(*a, "a2", true);
 
-        auto check = [&](const SharedLog& l) {
+        auto check = [&](const Journal& l) {
             Status st;
             auto recs = readLog(l, l.Start(), &st);
             EXPECT_TRUE(st) << st.String();
@@ -815,14 +816,14 @@ TEST_F(ReplayTest, RecordsOnBothSidesOfARotationReplayInOrder) {
         };
         check(*log);
 
-        std::unique_ptr<LogReader> r;
+        std::unique_ptr<Reader> r;
         ASSERT_TRUE(log->NewReader(log->Start(), r));
         while (r->Valid()) {
             r->Next();
         }
         ASSERT_TRUE(r->GetStatus());
         // Durable() is a valid place to resume, even right after a marker.
-        std::unique_ptr<LogReader> r2;
+        std::unique_ptr<Reader> r2;
         ASSERT_TRUE(log->NewReader(r->ResumeFrom(), r2));
         EXPECT_FALSE(r2->Valid());
         EXPECT_TRUE(r2->GetStatus());

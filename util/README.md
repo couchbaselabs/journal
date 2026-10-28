@@ -1,7 +1,7 @@
 # Vendored magma utilities
 
 Everything under `util/` and `include/libmagma/` is copied from magma at the
-same relative path, so that `wal/shared/` compiles against either tree and
+same relative path, so that `journal/` compiles against either tree and
 merging it into magma means deleting these copies, not editing includes.
 
 The rule for every vendored file: it is a strict subset of magma's file at

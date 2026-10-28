@@ -1,4 +1,4 @@
-#include "wal/shared/chunk_ring.h"
+#include "journal/chunk_ring.h"
 
 #include <gtest/gtest.h>
 
@@ -10,7 +10,8 @@
 #include <vector>
 
 using namespace magma;
-using namespace magma::shared_log;
+using namespace magma::journal;
+using namespace magma::journal::detail;
 using namespace std::chrono_literals;
 
 namespace {
@@ -123,7 +124,7 @@ TEST(ChunkRingTest, AppendWithFillsInPlaceAndAbortsAFailedFill) {
     ring->Publish(std::move(*f), Status::OK());
     EXPECT_EQ(next.end, ring->Durable());
 
-    SharedLogStats s;
+    Stats s;
     ring->AddStats(s);
     EXPECT_EQ(2u, s.NAppends) << "an aborted fill is not an append";
 }
@@ -245,7 +246,7 @@ TEST(ChunkRingTest, AppendThenClaimAndPublish) {
     EXPECT_EQ(b.end, ring->Durable());
     EXPECT_TRUE(ring->Drained());
 
-    SharedLogStats s;
+    Stats s;
     ring->AddStats(s);
     EXPECT_EQ(2u, s.NAppends);
     EXPECT_EQ(RecordSize(3) + RecordSize(9), s.NAppendBytes);
@@ -277,7 +278,7 @@ TEST(ChunkRingTest, ExactFitCloserRotatesWithoutAForcedSeal) {
     ASSERT_TRUE(ring2->Append(1, 4, FirstFragment | LastFragment, "y", next));
     EXPECT_EQ(Geo.NextChunkBase(s.end), next.begin);
     ring2->Publish(std::move(*f), Status::OK());
-    SharedLogStats st;
+    Stats st;
     ring2->AddStats(st);
     EXPECT_EQ(0u, st.NForcedSeals);
 }
@@ -364,7 +365,7 @@ TEST(ChunkRingTest, RotationWaitsForAnInFlightSlot) {
     ring->Publish(std::move(*inFlight), Status::OK());
     closer.join();
     EXPECT_TRUE(done.load());
-    SharedLogStats st;
+    Stats st;
     ring->AddStats(st);
     EXPECT_GE(st.NBackpressureWaits, 1u);
 
@@ -531,7 +532,7 @@ TEST(ChunkRingTest, ManyWritersAndOutOfOrderFlushersLoseNothing) {
     for (size_t i = 1; i < chunks.size(); i++) {
         ASSERT_EQ(Geo.NextChunkBase(chunks[i - 1].second), chunks[i].first);
     }
-    SharedLogStats st;
+    Stats st;
     ring->AddStats(st);
     EXPECT_EQ(flushCount.load(), chunks.size());
     EXPECT_GT(st.NAppends, 0u);

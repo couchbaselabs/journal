@@ -1,7 +1,7 @@
 // 64 writer threads over 8 streams, every acknowledged record replayed and
 // verified, live and again after a restart.
-#include "wal/shared/shared_log.h"
-#include "wal/shared/tests/test_util.h"
+#include "journal/journal.h"
+#include "journal/tests/test_util.h"
 
 #include <atomic>
 #include <map>
@@ -10,8 +10,9 @@
 #include <thread>
 
 using namespace magma;
-using namespace magma::shared_log;
-using namespace magma::shared_log::test;
+using namespace magma::journal;
+using namespace magma::journal::detail;
+using namespace magma::journal::detail::test;
 using namespace std::chrono_literals;
 
 namespace {
@@ -46,21 +47,21 @@ protected:
         config.MinFlushBytes = 16 * 1024;
     }
 
-    std::shared_ptr<SharedLog> open() {
-        std::shared_ptr<SharedLog> log;
-        Status s = SharedLog::Open(config, log);
+    std::shared_ptr<Journal> open() {
+        std::shared_ptr<Journal> log;
+        Status s = Journal::Open(config, log);
         EXPECT_TRUE(s) << s.String();
         return log;
     }
 
     // Every record of `s` from Start() must be exactly the acked set, in
     // LSN order, with the payload and End that Append reported.
-    void verify(SharedLog& log, uint32_t id, const std::vector<Acked>& acked) {
+    void verify(Journal& log, uint32_t id, const std::vector<Acked>& acked) {
         std::map<LSN, Acked> byEnd;
         for (auto& a : acked) {
             byEnd[a.end] = a;
         }
-        std::unique_ptr<LogReader> r;
+        std::unique_ptr<Reader> r;
         ASSERT_TRUE(log.NewReader(log.Start(), r));
         size_t n = 0;
         LSN prev = 0;

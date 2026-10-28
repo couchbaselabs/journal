@@ -1,9 +1,10 @@
-#include "wal/shared/log_directory.h"
-#include "wal/shared/tests/test_util.h"
+#include "journal/log_directory.h"
+#include "journal/tests/test_util.h"
 
 using namespace magma;
-using namespace magma::shared_log;
-using namespace magma::shared_log::test;
+using namespace magma::journal;
+using namespace magma::journal::detail;
+using namespace magma::journal::detail::test;
 
 // Recovery and the scanner, driven through chunk images written with
 // LogDirectory::Write exactly as the ring would produce them.

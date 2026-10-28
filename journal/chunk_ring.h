@@ -21,8 +21,8 @@
 //  - Durable() never advances after a failed publish.
 #pragma once
 
-#include "wal/shared/format.h"
-#include "wal/shared/wake_word.h"
+#include "journal/format.h"
+#include "journal/wake_word.h"
 
 #include <atomic>
 #include <chrono>
@@ -35,7 +35,7 @@
 #include <emmintrin.h>
 #endif
 
-namespace magma::shared_log {
+namespace magma::journal::detail {
 
 inline void CpuRelax() {
 #if defined(__x86_64__)
@@ -187,7 +187,7 @@ public:
     // Meaningful only once no appender is running (shutdown).
     bool Drained() const;
 
-    void AddStats(SharedLogStats& stats) const;
+    void AddStats(Stats& stats) const;
 
 private:
     Chunk& slot(uint64_t gen) const;
@@ -232,4 +232,4 @@ private:
     std::unique_ptr<Counters> counters;
 };
 
-} // namespace magma::shared_log
+} // namespace magma::journal::detail

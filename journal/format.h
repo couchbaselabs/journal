@@ -1,4 +1,4 @@
-// On-disk format of the shared log. Internal.
+// On-disk format of the journal. Internal.
 //
 // Pure data and pure functions: no IO, no threads. Both the writer (ChunkRing)
 // and the reader (LogDirectory's scanner) derive placement and validity from
@@ -9,12 +9,12 @@
 
 #include "include/libmagma/slice.h"
 #include "include/libmagma/status.h"
-#include "wal/shared/shared_log.h"
+#include "journal/journal.h"
 
 #include <cstddef>
 #include <cstdint>
 
-namespace magma::shared_log {
+namespace magma::journal::detail {
 
 inline constexpr uint32_t SegmentHeaderSize = 4096;
 // Chunk write and O_DIRECT alignment, and the unit of inter-chunk padding.
@@ -42,7 +42,7 @@ enum RecordFlags : uint16_t {
     // after the span was reserved (see AbortRecord).
     Pad = 1u << 2,
     // The last record of the last chunk written into a segment that
-    // SharedLog::Rotate ended early; StreamId PadStreamId, no payload. The
+    // Journal::Rotate ended early; StreamId PadStreamId, no payload. The
     // rest of the segment is unwritten, and the log continues at the first
     // record position of the next segment. Valid only as a whole record
     // that passes the epoch rule, so a torn or older-epoch marker ends the
@@ -217,4 +217,4 @@ Status CheckSegmentHeader(const SegmentHeader& header,
                           uint64_t segmentId,
                           const Geometry& expected);
 
-} // namespace magma::shared_log
+} // namespace magma::journal::detail

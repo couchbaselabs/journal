@@ -37,6 +37,9 @@ enum RecordFlags : uint16_t {
     // An empty record closing a chunk whose records end exactly on a block
     // boundary short of its capacity. Recovery could not otherwise tell
     // that end from a chunk torn at the same block.
+    //
+    // A Pad with a payload is an aborted append: its fill callback failed
+    // after the span was reserved (see AbortRecord).
     Pad = 1u << 2,
 };
 
@@ -124,6 +127,34 @@ void EncodeRecord(std::byte* dst,
                   uint16_t flags,
                   uint32_t epoch,
                   Slice payload);
+
+// Completes a record whose `len` payload bytes are already at
+// dst + RecordHeaderSize: writes the header (its crc covers the payload as
+// it stands) and zeroes the alignment padding. dst must have RecordSize(len)
+// bytes.
+void FinishRecord(std::byte* dst,
+                  LSN lsn,
+                  uint32_t streamId,
+                  uint32_t txnSeq,
+                  uint16_t flags,
+                  uint32_t epoch,
+                  uint32_t len);
+
+// Rewrites the span of a record `len` payload bytes long, whose fill failed,
+// as a Pad record whose payload names the abandoned record: the stream id in
+// the first four bytes, then zeros, and its TxnSeq. Readers drop the
+// fragments of that record they have already assembled. The span, and so
+// every later position, is unchanged. dst must have RecordSize(len) bytes.
+void AbortRecord(std::byte* dst,
+                 LSN lsn,
+                 uint32_t streamId,
+                 uint32_t txnSeq,
+                 uint32_t epoch,
+                 uint32_t len);
+
+// The stream id an abort pad names, or false when `header` and `payload`
+// are not an abort pad (an empty pad, or a data record).
+bool ParseAbort(const RecordHeader& header, Slice payload, uint32_t& streamId);
 
 enum class RecordCheck {
     Valid,

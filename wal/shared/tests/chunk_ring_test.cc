@@ -74,6 +74,60 @@ std::unique_ptr<ChunkRing> makeRing(uint32_t numChunks = 4,
 
 } // namespace
 
+TEST(ChunkRingTest, AppendWithFillsInPlaceAndAbortsAFailedFill) {
+    auto ring = makeRing();
+    RecordSpan ok{}, bad{}, next{};
+    LSN seen = 0;
+    ASSERT_TRUE(ring->AppendWith(1,
+                                 0,
+                                 FirstFragment | LastFragment,
+                                 5,
+                                 FillRef([&](LSN lsn, char* dst) {
+                                     seen = lsn;
+                                     memcpy(dst, "hello", 5);
+                                     return Status::OK();
+                                 }),
+                                 ok));
+    EXPECT_EQ(ok.begin, seen);
+    const Status st =
+            ring->AppendWith(2,
+                             9,
+                             FirstFragment | LastFragment,
+                             3,
+                             FillRef([&](LSN, char* dst) {
+                                 memcpy(dst, "xyz", 3);
+                                 return Status(Status::IOError, "boom");
+                             }),
+                             bad);
+    EXPECT_EQ(Status::IOError, st.ErrorCode());
+    EXPECT_FALSE(ring->Failed());
+    EXPECT_EQ(ok.end, bad.begin);
+    EXPECT_EQ(bad.begin + RecordSize(3), bad.end);
+    ASSERT_TRUE(ring->Append(1, 1, FirstFragment | LastFragment, "z", next));
+    EXPECT_EQ(bad.end, next.begin);
+
+    auto f = ring->TryClaim(ChunkRing::Urgency::Now);
+    ASSERT_TRUE(f);
+    const auto* p = reinterpret_cast<const std::byte*>(f->Bytes().Data());
+    ParsedRecord rec{};
+    RecoveryStop stop{};
+    const size_t at = bad.begin - f->Base();
+    ASSERT_EQ(RecordCheck::Valid,
+              CheckRecord(p + at, 4096 - at, bad.begin, 0, rec, stop));
+    EXPECT_EQ(PadStreamId, rec.header.StreamId);
+    EXPECT_EQ(9u, rec.header.TxnSeq);
+    EXPECT_EQ(bad.end - bad.begin, rec.size);
+    uint32_t aborted = 0;
+    ASSERT_TRUE(ParseAbort(rec.header, rec.payload, aborted));
+    EXPECT_EQ(2u, aborted);
+    ring->Publish(std::move(*f), Status::OK());
+    EXPECT_EQ(next.end, ring->Durable());
+
+    SharedLogStats s;
+    ring->AddStats(s);
+    EXPECT_EQ(2u, s.NAppends) << "an aborted fill is not an append";
+}
+
 TEST(ChunkRingTest, AppendThenClaimAndPublish) {
     auto ring = makeRing();
     EXPECT_EQ(SegmentHeaderSize, ring->Durable());

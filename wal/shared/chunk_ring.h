@@ -50,6 +50,26 @@ struct RecordSpan {
     LSN end;
 };
 
+// Non-owning reference to a callable `Status(LSN lsn, char* dst)`: fills the
+// payload of a reserved record. Passed by value and never stored, so an
+// append allocates nothing for it.
+class FillRef {
+public:
+    template <class F>
+    explicit FillRef(const F& fn)
+        : ctx(&fn), call([](const void* c, LSN lsn, char* dst) {
+              return (*static_cast<const F*>(c))(lsn, dst);
+          }) {
+    }
+    Status operator()(LSN lsn, char* dst) const {
+        return call(ctx, lsn, dst);
+    }
+
+private:
+    const void* ctx;
+    Status (*call)(const void*, LSN, char*);
+};
+
 struct BatchWindow {
     std::chrono::microseconds minInterval;
     uint32_t minBytes;
@@ -98,12 +118,28 @@ public:
     ChunkRing(const ChunkRing&) = delete;
     ChunkRing& operator=(const ChunkRing&) = delete;
 
-    // Reserve, copy, publish one physical record. Wait-free unless the
-    // active chunk is full: then the unique closer rotates and the rest spin
-    // briefly on the new generation. Rotation blocks only when the next slot
-    // is still sealed or in flight (backpressure). Fails only once the ring
-    // has failed, with that error.
-    // Requires payload.Len() <= geometry.MaxFragmentPayload().
+    // Reserve, fill, publish one physical record of `len` payload bytes.
+    // Wait-free unless the active chunk is full: then the unique closer
+    // rotates and the rest spin briefly on the new generation. Rotation
+    // blocks only when the next slot is still sealed or in flight
+    // (backpressure). Fails with the ring's error once it has failed.
+    //
+    // `fill` runs once, after the reservation and before the record is
+    // counted as committed, with the record's LSN and exactly `len` bytes
+    // inside the chunk. The crc is computed after it returns. It must be
+    // short (it delays the chunk's flush), must not throw, and must not
+    // touch the log. If it fails the span becomes an abort pad (see
+    // AbortRecord), is published like any record, `span` is set, and the
+    // ring is not failed: AppendWith returns fill's status.
+    // Requires len <= geometry.MaxFragmentPayload().
+    Status AppendWith(uint32_t streamId,
+                      uint32_t txnSeq,
+                      uint16_t flags,
+                      uint32_t len,
+                      FillRef fill,
+                      RecordSpan& span);
+
+    // AppendWith that copies `payload`.
     Status Append(uint32_t streamId,
                   uint32_t txnSeq,
                   uint16_t flags,

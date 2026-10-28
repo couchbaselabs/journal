@@ -151,6 +151,27 @@ public:
     // or in flight. Fails only once the log has failed (see WaitDurable).
     Status Append(Slice payload, LSN& end);
 
+    // Writes one fragment's payload in place. `lsn` is the LSN of the
+    // fragment's record header, `offset` its byte offset within the logical
+    // payload, and `dst` exactly `len` bytes inside the log's buffer (not
+    // zeroed, not readable beyond `len`).
+    using FillFn = std::function<Status(
+            LSN lsn, size_t offset, char* dst, size_t len)>;
+
+    // Append for a payload the caller produces in place, such as ciphertext
+    // bound to its position. `size` is the total payload size, known up
+    // front. The space is reserved exactly as Append does (a payload larger
+    // than one fragment is split) and `fill` runs once per fragment, in
+    // order. The checksum is computed after it returns. `fill` is called on
+    // the appending thread and not kept; it must be short, since the chunk
+    // cannot be flushed past it, must not throw, and must not call the log.
+    //
+    // If `fill` fails, the reserved span is rewritten as a pad record that
+    // readers and recovery skip, the fragments already written are dropped
+    // by readers, the log is not failed, and `fill`'s status is returned.
+    // Later appends are unaffected. Append is AppendWith with a copy.
+    Status AppendWith(size_t size, const FillFn& fill, LSN& end);
+
     // End of this stream's last appended record (0 if none since open).
     LSN Tail() const;
 

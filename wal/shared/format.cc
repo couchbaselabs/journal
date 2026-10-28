@@ -41,6 +41,32 @@ LSN Geometry::NextChunkBase(LSN end) const {
     return base;
 }
 
+void FinishRecord(std::byte* dst,
+                  LSN lsn,
+                  uint32_t streamId,
+                  uint32_t txnSeq,
+                  uint16_t flags,
+                  uint32_t epoch,
+                  uint32_t len) {
+    RecordHeader h{};
+    h.Len = len;
+    h.Lsn = lsn;
+    h.StreamId = streamId;
+    h.TxnSeq = txnSeq;
+    h.Flags = flags;
+    h.Type = 0;
+    h.Epoch = epoch;
+    h.Crc = recordCrc(
+            h,
+            Slice(reinterpret_cast<const char*>(dst + RecordHeaderSize), len));
+    memcpy(dst, &h, RecordHeaderSize);
+    const uint64_t used = RecordHeaderSize + uint64_t(len);
+    const uint64_t size = RecordSize(len);
+    if (size > used) {
+        memset(dst + used, 0, size - used);
+    }
+}
+
 void EncodeRecord(std::byte* dst,
                   LSN lsn,
                   uint32_t streamId,
@@ -48,25 +74,41 @@ void EncodeRecord(std::byte* dst,
                   uint16_t flags,
                   uint32_t epoch,
                   Slice payload) {
-    RecordHeader h{};
-    h.Len = static_cast<uint32_t>(payload.Len());
-    h.Lsn = lsn;
-    h.StreamId = streamId;
-    h.TxnSeq = txnSeq;
-    h.Flags = flags;
-    h.Type = 0;
-    h.Epoch = epoch;
-    h.Crc = recordCrc(h, payload);
-
-    memcpy(dst, &h, RecordHeaderSize);
     if (payload.Len()) {
         memcpy(dst + RecordHeaderSize, payload.Data(), payload.Len());
     }
-    const uint64_t used = RecordHeaderSize + payload.Len();
-    const uint64_t size = RecordSize(h.Len);
-    if (size > used) {
-        memset(dst + used, 0, size - used);
+    FinishRecord(dst,
+                 lsn,
+                 streamId,
+                 txnSeq,
+                 flags,
+                 epoch,
+                 static_cast<uint32_t>(payload.Len()));
+}
+
+void AbortRecord(std::byte* dst,
+                 LSN lsn,
+                 uint32_t streamId,
+                 uint32_t txnSeq,
+                 uint32_t epoch,
+                 uint32_t len) {
+    // The alignment slack is payload too, so even a one-byte record has the
+    // four bytes for the stream id, and the span does not change.
+    const uint32_t padLen = len ? uint32_t(AlignUp(len, RecordAlign)) : 0;
+    if (padLen) {
+        memset(dst + RecordHeaderSize, 0, padLen);
+        memcpy(dst + RecordHeaderSize, &streamId, sizeof(streamId));
     }
+    FinishRecord(dst, lsn, PadStreamId, txnSeq, Pad, epoch, padLen);
+}
+
+bool ParseAbort(const RecordHeader& header, Slice payload, uint32_t& streamId) {
+    if (header.StreamId != PadStreamId || !(header.Flags & Pad) ||
+        payload.Len() < sizeof(streamId)) {
+        return false;
+    }
+    memcpy(&streamId, payload.Data(), sizeof(streamId));
+    return true;
 }
 
 RecordCheck CheckRecord(const std::byte* p,

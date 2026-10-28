@@ -197,10 +197,30 @@ Status ChunkRing::Append(uint32_t streamId,
                          uint16_t flags,
                          Slice payload,
                          RecordSpan& span) {
+    const auto copy = [&](LSN, char* dst) {
+        if (payload.Len()) {
+            memcpy(dst, payload.Data(), payload.Len());
+        }
+        return Status::OK();
+    };
+    return AppendWith(streamId,
+                      txnSeq,
+                      flags,
+                      static_cast<uint32_t>(payload.Len()),
+                      FillRef(copy),
+                      span);
+}
+
+Status ChunkRing::AppendWith(uint32_t streamId,
+                             uint32_t txnSeq,
+                             uint16_t flags,
+                             uint32_t len,
+                             FillRef fill,
+                             RecordSpan& span) {
     if (failed.load(std::memory_order_acquire)) {
         return Failure();
     }
-    const uint64_t n = RecordSize(static_cast<uint32_t>(payload.Len()));
+    const uint64_t n = RecordSize(len);
     const uint64_t capacity = geometry.chunkSize;
     for (;;) {
         const uint64_t idx = activeGen.load(std::memory_order_acquire);
@@ -219,13 +239,21 @@ Status ChunkRing::Append(uint32_t streamId,
             // We own [pos, pos+n). The chunk cannot be recycled until our
             // bytes are counted in `committed`, so base is stable here.
             const LSN lsn = c.base.load(std::memory_order_relaxed) + pos;
-            EncodeRecord(
-                    c.data + pos, lsn, streamId, txnSeq, flags, epoch, payload);
+            std::byte* dst = c.data + pos;
+            const Status filled =
+                    fill(lsn, reinterpret_cast<char*>(dst + RecordHeaderSize));
+            if (filled) {
+                FinishRecord(dst, lsn, streamId, txnSeq, flags, epoch, len);
+            } else {
+                AbortRecord(dst, lsn, streamId, txnSeq, epoch, len);
+            }
             const bool exactFit = pos + n == capacity;
             c.committed.fetch_add(n, std::memory_order_release);
-            Counters::AppendStripe& k = counters->stripe();
-            k.nAppends.fetch_add(1, std::memory_order_relaxed);
-            k.nAppendBytes.fetch_add(n, std::memory_order_relaxed);
+            if (filled) {
+                Counters::AppendStripe& k = counters->stripe();
+                k.nAppends.fetch_add(1, std::memory_order_relaxed);
+                k.nAppendBytes.fetch_add(n, std::memory_order_relaxed);
+            }
             span = {lsn, lsn + n};
             if (exactFit) {
                 // No later reservation can land inside this chunk, so this
@@ -234,7 +262,7 @@ Status ChunkRing::Append(uint32_t streamId,
                 rotate(c);
             }
             c.pins.fetch_sub(1, std::memory_order_release);
-            return Status::OK();
+            return filled;
         }
 
         if (pos < capacity) {

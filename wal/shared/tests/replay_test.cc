@@ -599,3 +599,141 @@ TEST_F(ReplayTest, ResumeFromRestartsAReaderWithoutLosingARecord) {
                 << "resumed from " << cp.resume << " after " << cp.lastEnd;
     }
 }
+
+namespace {
+
+// A payload byte that depends on its position in the logical record, so a
+// fragment filled at the wrong offset cannot read back as right.
+char byteAt(size_t offset) {
+    return char('a' + (offset * 7 + offset / 251) % 26);
+}
+
+} // namespace
+
+TEST_F(ReplayTest, AppendWithPassesTheLsnAndOffsetOfEachFragment) {
+    auto log = open();
+    auto s = stream(*log, 3);
+    const size_t maxFragment = geometry().MaxFragmentPayload();
+    struct Call {
+        LSN lsn;
+        size_t offset;
+        size_t len;
+    };
+    for (size_t size : {size_t(0),
+                        size_t(1),
+                        size_t(100),
+                        maxFragment,
+                        maxFragment * 2 + 500}) {
+        std::vector<Call> calls;
+        LSN end = 0;
+        ASSERT_TRUE(s->AppendWith(
+                size,
+                [&](LSN lsn, size_t offset, char* dst, size_t len) {
+                    calls.push_back({lsn, offset, len});
+                    for (size_t i = 0; i < len; i++) {
+                        dst[i] = byteAt(offset + i);
+                    }
+                    return Status::OK();
+                },
+                end))
+                << size;
+        ASSERT_TRUE(s->WaitDurable(end));
+
+        const size_t fragments =
+                size ? (size + maxFragment - 1) / maxFragment : 1;
+        ASSERT_EQ(fragments, calls.size()) << size;
+        size_t covered = 0;
+        for (size_t i = 0; i < calls.size(); i++) {
+            EXPECT_EQ(covered, calls[i].offset) << size << " fragment " << i;
+            EXPECT_EQ(std::min(maxFragment, size - covered), calls[i].len);
+            covered += calls[i].len;
+            // The LSN is the position of that fragment's own header.
+            RecordHeader h;
+            const std::string raw =
+                    readFile(segmentPath(geometry().SegmentOf(calls[i].lsn)),
+                             geometry().OffsetInSegment(calls[i].lsn),
+                             sizeof(h));
+            ASSERT_EQ(sizeof(h), raw.size());
+            memcpy(&h, raw.data(), sizeof(h));
+            EXPECT_EQ(calls[i].lsn, h.Lsn) << size << " fragment " << i;
+            EXPECT_EQ(calls[i].len, h.Len);
+            EXPECT_EQ(3u, h.StreamId);
+            EXPECT_EQ(i == 0, bool(h.Flags & FirstFragment));
+            EXPECT_EQ(i + 1 == calls.size(), bool(h.Flags & LastFragment));
+        }
+        EXPECT_EQ(size, covered);
+
+        const auto recs = readStream(*log, 3, log->Start());
+        ASSERT_FALSE(recs.empty());
+        EXPECT_EQ(calls.front().lsn, recs.back().begin) << size;
+        EXPECT_EQ(end, recs.back().end) << size;
+        ASSERT_EQ(size, recs.back().payload.size());
+        for (size_t i = 0; i < size; i++) {
+            ASSERT_EQ(byteAt(i), recs.back().payload[i]) << size << " at " << i;
+        }
+    }
+}
+
+TEST_F(ReplayTest, AFailedFillLeavesNoRecordAndTheLogUsable) {
+    const size_t maxFragment = geometry().MaxFragmentPayload();
+    std::vector<LSN> ends;
+    {
+        auto log = open();
+        auto s = stream(*log, 0);
+        auto other = stream(*log, 1);
+        ends.push_back(append(*s, "before"));
+        // Fails on the first fragment, a middle one, and the last, for a
+        // record of one fragment and of three.
+        for (auto [size, failAt] : {std::pair<size_t, size_t>{50, 0},
+                                    {maxFragment * 3, 0},
+                                    {maxFragment * 3, 1},
+                                    {maxFragment * 3, 2},
+                                    {1, 0}}) {
+            size_t calls = 0;
+            LSN end = 0;
+            const Status st = s->AppendWith(
+                    size,
+                    [&](LSN, size_t, char* dst, size_t len) {
+                        memset(dst, 'X', len);
+                        if (calls++ == failAt) {
+                            return Status(Status::IOError, "boom");
+                        }
+                        return Status::OK();
+                    },
+                    end);
+            EXPECT_EQ(Status::IOError, st.ErrorCode()) << size << "/" << failAt;
+            EXPECT_EQ(failAt + 1, calls) << "no fragment after the failure";
+            EXPECT_EQ(s->Tail(), ends.back()) << "tail does not move";
+            append(*other, "other " + std::to_string(failAt));
+            ends.push_back(append(*s, "after " + std::to_string(ends.size())));
+        }
+
+        std::unique_ptr<LogReader> r;
+        ASSERT_TRUE(log->NewReader(log->Start(), r));
+        std::vector<std::string> got;
+        for (; r->Valid(); r->Next()) {
+            if (r->StreamId() == 0) {
+                got.push_back(r->Payload().ToString());
+            }
+        }
+        ASSERT_TRUE(r->GetStatus()) << r->GetStatus().String();
+        EXPECT_EQ((std::vector<std::string>{"before",
+                                            "after 1",
+                                            "after 2",
+                                            "after 3",
+                                            "after 4",
+                                            "after 5"}),
+                  got);
+        EXPECT_EQ(log->Durable(), r->ResumeFrom())
+                << "a dropped record must not hold a tailing reader back";
+    }
+    // Recovery reads the same log: the aborted spans are valid records.
+    auto log = open();
+    auto s = stream(*log, 0);
+    EXPECT_EQ(ends.back(), log->GetStats().RecoveredTail);
+    EXPECT_EQ(6u, readStream(*log, 0, log->Start()).size());
+    append(*s, "next life");
+    const auto recs = readStream(*log, 0, log->Start());
+    ASSERT_EQ(7u, recs.size());
+    EXPECT_EQ("next life", recs.back().payload);
+}

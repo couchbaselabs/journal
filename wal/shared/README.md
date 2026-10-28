@@ -30,6 +30,9 @@ s = reader->GetStatus();
 
 LSN end;
 s = stream->Append(Slice(batch), end);         // wait-free reservation
+s = stream->AppendWith(size, [&](LSN lsn, size_t off, char* dst, size_t len) {
+    return seal(lsn, off, dst, len);           // fill in place, once per fragment
+}, end);
 s = stream->WaitDurable(end);                  // group commit; may lead
 log->NotifyDurable(end, [=](Status s) {        // or ack without a thread
     reply(s);
@@ -59,13 +62,28 @@ claims a chunk from the ring and hands it to `log_directory.cc`.
 
 ## Write path
 
-`Append` reserves with one `fetch_add` on the active chunk, copies, and
-counts the bytes as committed. The reservation that crosses the chunk's
+`Append` is `AppendWith` with a copy. It reserves with one `fetch_add` on the
+active chunk, fills, and counts the bytes as committed. The reservation that crosses the chunk's
 capacity is its unique closer: it rotates the next slot in and seals this
 one. A slot is never reused while a writer holds a pin on it, and `rotate`
 publishes the new generation before draining pins, so a writer descheduled
 between reading the active index and reserving can only see a generation
 mismatch and retry.
+
+`AppendWith(size, fill, end)` is for payloads the caller produces in place
+(encryption bound to the record's position). The total size is known up
+front, the reservation is Append's, and `fill(lsn, offset, dst, len)` runs
+once per fragment in order: `lsn` is that fragment's header position,
+`offset` its place in the logical payload, `dst` exactly `len` bytes in the
+chunk. The crc is computed after it returns. `FillFn` is taken by const
+reference and never stored, so nothing is allocated. If `fill` fails, the
+span is rewritten as an abort pad: a `Pad` record, stream id `~0`, whose
+`TxnSeq` is the abandoned record's and whose payload starts with that
+record's stream id. Recovery and readers skip it as any pad, and a reader
+drops the fragments it has already assembled for that `(StreamId, TxnSeq)`.
+The log is not failed and `fill`'s status is returned. `fill` runs while the
+chunk cannot be flushed, so it must be short, must not throw and must not
+call the log.
 
 `WaitDurable` leads when no flush is running: it claims the oldest chunk
 with data (`Urgency::Now` ignores the batch window), writes it, and

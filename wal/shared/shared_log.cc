@@ -4,6 +4,7 @@
 #include "wal/shared/log_directory.h"
 
 #include <algorithm>
+#include <cstring>
 #include <map>
 #include <mutex>
 #include <set>
@@ -233,6 +234,10 @@ struct LogReader::Impl {
         for (; scan->Valid(); scan->Next()) {
             const RecordHeader& h = scan->Header();
             if (h.StreamId == PadStreamId) {
+                uint32_t aborted = 0;
+                if (ParseAbort(h, scan->Payload(), aborted)) {
+                    partial.erase({aborted, h.TxnSeq});
+                }
                 continue;
             }
             streamId = h.StreamId;
@@ -385,34 +390,44 @@ Stream::~Stream() {
 }
 
 Status Stream::Append(Slice payload, LSN& end) {
+    const auto copy = [&payload](LSN, size_t offset, char* dst, size_t len) {
+        if (len) {
+            memcpy(dst, payload.Data() + offset, len);
+        }
+        return Status::OK();
+    };
+    return AppendWith(payload.Len(), copy, end);
+}
+
+Status Stream::AppendWith(size_t size, const FillFn& fill, LSN& end) {
     SharedLog::Impl& d = *log->impl;
     const uint32_t seq = entry->txnSeq.fetch_add(1, std::memory_order_relaxed);
     const size_t maxPayload = d.geometry.MaxFragmentPayload();
     RecordSpan span{};
-    Status s;
-    if (payload.Len() <= maxPayload) {
-        s = d.ring->Append(
-                entry->id, seq, FirstFragment | LastFragment, payload, span);
-    } else {
-        for (size_t off = 0; off < payload.Len(); off += maxPayload) {
-            const size_t n = std::min(maxPayload, payload.Len() - off);
-            uint16_t flags = 0;
-            if (off == 0) {
-                flags |= FirstFragment;
-            }
-            if (off + n == payload.Len()) {
-                flags |= LastFragment;
-            }
-            s = d.ring->Append(
-                    entry->id, seq, flags, payload.SubSlice(off, n), span);
-            if (!s) {
-                break;
-            }
+    size_t offset = 0;
+    do {
+        const size_t len = std::min(maxPayload, size - offset);
+        uint16_t flags = 0;
+        if (offset == 0) {
+            flags |= FirstFragment;
         }
-    }
-    if (!s) {
-        return s;
-    }
+        if (offset + len == size) {
+            flags |= LastFragment;
+        }
+        const auto fragment = [&](LSN lsn, char* dst) {
+            return fill(lsn, offset, dst, len);
+        };
+        Status s = d.ring->AppendWith(entry->id,
+                                      seq,
+                                      flags,
+                                      static_cast<uint32_t>(len),
+                                      FillRef(fragment),
+                                      span);
+        if (!s) {
+            return s;
+        }
+        offset += len;
+    } while (offset < size);
     end = span.end;
     LSN prev = entry->tail.load(std::memory_order_relaxed);
     while (prev < end && !entry->tail.compare_exchange_weak(

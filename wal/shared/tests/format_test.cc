@@ -52,6 +52,49 @@ TEST(FormatTest, RecordMatchesGoldenBytes) {
     EXPECT_EQ(0, memcmp(expectedEmpty, gotEmpty, sizeof(expectedEmpty)));
 }
 
+TEST(FormatTest, FinishRecordMatchesEncodeRecord) {
+    for (size_t n : {0u, 1u, 5u, 8u, 13u}) {
+        const std::string payload(n, 'q');
+        std::vector<std::byte> a(RecordSize(n), std::byte{0xff});
+        std::vector<std::byte> b(RecordSize(n), std::byte{0xee});
+        EncodeRecord(a.data(), 64, 2, 3, FirstFragment, 4, payload);
+        memcpy(b.data() + RecordHeaderSize, payload.data(), n);
+        FinishRecord(b.data(), 64, 2, 3, FirstFragment, 4, n);
+        EXPECT_EQ(a, b) << n;
+    }
+}
+
+TEST(FormatTest, AbortRecordKeepsTheSpanAndNamesTheStream) {
+    for (size_t n : {0u, 1u, 3u, 8u, 100u}) {
+        std::vector<std::byte> buf(RecordSize(n), std::byte{0xff});
+        AbortRecord(buf.data(), 128, 77, 9, 5, n);
+        ParsedRecord rec{};
+        RecoveryStop stop{};
+        buf.resize(BlockSize, std::byte{0});
+        ASSERT_EQ(RecordCheck::Valid,
+                  CheckRecord(buf.data(), buf.size(), 128, 0, rec, stop))
+                << n;
+        EXPECT_EQ(RecordSize(n), rec.size) << n;
+        EXPECT_EQ(PadStreamId, rec.header.StreamId);
+        EXPECT_EQ(9u, rec.header.TxnSeq);
+        uint32_t aborted = 0;
+        EXPECT_EQ(n != 0, ParseAbort(rec.header, rec.payload, aborted)) << n;
+        if (n) {
+            EXPECT_EQ(77u, aborted);
+        }
+    }
+    std::byte empty[32];
+    EncodeRecord(empty, 0, PadStreamId, 0, Pad, 1, Slice());
+    ParsedRecord rec{};
+    RecoveryStop stop{};
+    std::vector<std::byte> block(BlockSize, std::byte{0});
+    memcpy(block.data(), empty, sizeof(empty));
+    ASSERT_EQ(RecordCheck::Valid,
+              CheckRecord(block.data(), block.size(), 0, 0, rec, stop));
+    uint32_t aborted = 0;
+    EXPECT_FALSE(ParseAbort(rec.header, rec.payload, aborted));
+}
+
 TEST(FormatTest, SegmentHeaderMatchesGoldenBytes) {
     const uint8_t expected[44] = {
             0x02, 0x00, 0x53, 0x48, 0x57, 0x57, 0x41, 0x4c, 0x02, 0x00, 0x00,

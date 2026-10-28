@@ -835,7 +835,9 @@ Status LogDirectory::Open(const Config& config,
     impl->geometry = Geometry{config.SegmentSize, config.ChunkSize};
     impl->dir = config.Path;
     impl->dirHandle = config.FS.MakeDirectory(config.Path);
-    Status s = impl->dirHandle->Open(Directory::ReadWrite);
+    const bool readOnly = config.ReadOnly;
+    Status s = impl->dirHandle->Open(readOnly ? Directory::ReadOnly
+                                              : Directory::ReadWrite);
     if (!s) {
         return s;
     }
@@ -845,7 +847,8 @@ Status LogDirectory::Open(const Config& config,
     if (!s) {
         return s;
     }
-    for (const auto& leftover : listing.leftovers) {
+    for (const auto& leftover :
+         readOnly ? std::vector<std::string>{} : listing.leftovers) {
         s = config.FS.RemoveAll(leftover, true);
         if (!s) {
             return s;
@@ -876,7 +879,9 @@ Status LogDirectory::Open(const Config& config,
         rec.next = scan.NextBase();
         rec.stop = scan.Stop();
         seenEpoch = std::max(seenEpoch, scan.MaxEpoch());
-        if (rec.tail % BlockSize != 0) {
+        if (readOnly) {
+            // Nothing is repaired: the tail is where the scan stopped.
+        } else if (rec.tail % BlockSize != 0) {
             s = impl->cleanTail(rec.tail);
         } else if (scan.impl->stoppedInsideChunk()) {
             // The pad carries this life's epoch, so whatever the torn chunk
@@ -896,7 +901,8 @@ Status LogDirectory::Open(const Config& config,
     // one is stamped when it is built. Done here, ahead of any reader, so
     // the rewrite cannot race a header read.
     const uint64_t tailSeg = impl->geometry.SegmentOf(rec.next);
-    if (std::binary_search(listing.live.begin(), listing.live.end(), tailSeg)) {
+    if (!readOnly &&
+        std::binary_search(listing.live.begin(), listing.live.end(), tailSeg)) {
         s = impl->stampEpoch(tailSeg);
         if (!s) {
             return s;
@@ -906,11 +912,12 @@ Status LogDirectory::Open(const Config& config,
                                  ? impl->geometry.SegmentOf(rec.next)
                                  : listing.live.front(),
                          std::memory_order_release);
-    impl->recyclePool = std::move(listing.recycle);
-
-    Impl* d = impl.get();
-    d->maintenance = std::thread([d] { d->maintenanceLoop(); });
-    d->requestSegment(tailSeg);
+    if (!readOnly) {
+        impl->recyclePool = std::move(listing.recycle);
+        Impl* d = impl.get();
+        d->maintenance = std::thread([d] { d->maintenanceLoop(); });
+        d->requestSegment(tailSeg);
+    }
 
     recovery = std::move(rec);
     out.reset(new LogDirectory(std::move(impl)));

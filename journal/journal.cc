@@ -33,6 +33,11 @@ struct Journal::Impl {
     std::unique_ptr<LogDirectory> dir;
     std::unique_ptr<ChunkRing> ring;
     LSN recoveredTail{0};
+    // Config::ReadOnly: there is no ring. Durable() is where a writer's next
+    // chunk would begin, as at the start of a read-write open, and readers stop
+    // at the recovered tail, since the bytes between may be a torn chunk.
+    LSN readOnlyDurable{0};
+    LSN readOnlyTail{0};
     RecoveryStop recoveryStop{RecoveryStop::EmptyLog};
 
     std::mutex streamMutex;
@@ -386,6 +391,10 @@ Status validate(const Config& c) {
 
 } // namespace
 
+static Status ReadOnlyStatus() {
+    return Status(Status::ReadOnly, "Journal: opened read-only");
+}
+
 Stream::Stream(std::shared_ptr<Journal> log, std::unique_ptr<StreamEntry> entry)
     : log(std::move(log)), entry(std::move(entry)) {
 }
@@ -407,6 +416,9 @@ Status Stream::Append(Slice payload, LSN& end) {
 
 Status Stream::AppendWith(size_t size, const FillFn& fill, LSN& end) {
     Journal::Impl& d = *log->impl;
+    if (d.config.ReadOnly) {
+        return ReadOnlyStatus();
+    }
     const uint32_t seq = entry->txnSeq.fetch_add(1, std::memory_order_relaxed);
     const size_t maxPayload = d.geometry.MaxFragmentPayload();
     RecordSpan span{};
@@ -447,6 +459,9 @@ LSN Stream::Tail() const {
 }
 
 Status Stream::WaitDurable(LSN lsn) const {
+    if (log->impl->config.ReadOnly) {
+        return lsn <= log->Durable() ? Status::OK() : ReadOnlyStatus();
+    }
     return log->impl->waitDurable(lsn);
 }
 
@@ -485,6 +500,13 @@ Status Journal::Open(Config config, std::shared_ptr<Journal>& out) {
     }
     d.recoveredTail = rec.tail;
     d.recoveryStop = rec.stop;
+    if (d.config.ReadOnly) {
+        d.readOnlyDurable = rec.next;
+        d.readOnlyTail =
+                rec.stop == RecoveryStop::EmptyLog ? rec.next : rec.tail;
+        out.reset(new Journal(std::move(impl)));
+        return Status::OK();
+    }
 
     const uint32_t maxInFlight = std::clamp<uint32_t>(
             d.config.NumFlushers, 1, d.config.NumChunks - 1);
@@ -526,11 +548,12 @@ Status Journal::NewReader(LSN from, std::unique_ptr<Reader>& out) const {
                       "Journal: records below " + std::to_string(from) +
                               " were reclaimed");
     }
-    const LSN bound = d.ring->Durable();
-    if (from > bound) {
+    const LSN durable = Durable();
+    const LSN bound = d.config.ReadOnly ? d.readOnlyTail : durable;
+    if (from > durable) {
         return Status(Status::Invalid,
                       "Journal: read from " + std::to_string(from) +
-                              " is past durable " + std::to_string(bound));
+                              " is past durable " + std::to_string(durable));
     }
     auto reader = std::make_unique<Reader::Impl>();
     reader->log = shared_from_this();
@@ -551,12 +574,18 @@ Status Journal::NewReader(LSN from, std::unique_ptr<Reader>& out) const {
 
 Status Journal::Rotate(LSN& newSegmentStart) {
     Impl& d = *impl;
+    if (d.config.ReadOnly) {
+        return ReadOnlyStatus();
+    }
     bool rotated = false;
     return d.ring->Rotate(newSegmentStart, rotated);
 }
 
 Status Journal::Trim(LSN keepFrom) {
     Impl& d = *impl;
+    if (d.config.ReadOnly) {
+        return ReadOnlyStatus();
+    }
     LSN prev = d.keepFrom.load(std::memory_order_relaxed);
     while (prev < keepFrom &&
            !d.keepFrom.compare_exchange_weak(
@@ -574,6 +603,9 @@ uint64_t Journal::RetainedBytes() const {
 }
 
 LSN Journal::Durable() const {
+    if (impl->config.ReadOnly) {
+        return impl->readOnlyDurable;
+    }
     return impl->ring->Durable();
 }
 
@@ -583,6 +615,10 @@ LSN Journal::Start() const {
 
 void Journal::NotifyDurable(LSN lsn, std::function<void(Status)> fn) {
     Impl& d = *impl;
+    if (d.config.ReadOnly) {
+        fn(lsn <= Durable() ? Status::OK() : ReadOnlyStatus());
+        return;
+    }
     {
         std::lock_guard<std::mutex> lk(d.notifyMutex);
         d.pending.emplace(lsn, std::move(fn));
@@ -596,7 +632,10 @@ void Journal::NotifyDurable(LSN lsn, std::function<void(Status)> fn) {
 Stats Journal::GetStats() const {
     const Impl& d = *impl;
     Stats s;
-    d.ring->AddStats(s);
+    if (d.ring) {
+        d.ring->AddStats(s);
+    }
+    s.Durable = Durable();
     d.dir->AddStats(s);
     s.NLeaderFlushes = d.nLeaderFlushes.load(std::memory_order_relaxed);
     s.NFollowerWaits = d.nFollowerWaits.load(std::memory_order_relaxed);

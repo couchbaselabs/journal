@@ -74,6 +74,15 @@ struct Config {
     // Zero-fill a newly allocated segment on the background thread before
     // first use, so no commit pays for unwritten-extent conversion.
     bool PrewriteSegments{true};
+
+    // Open without writing anything: no tail repair, no epoch stamp, no
+    // segment preparation, no recycled files adopted, no background threads,
+    // and the directory must already exist. Recovery still finds the tail,
+    // and Durable() is where a writer's next chunk would begin, as after a
+    // read-write open. Readers work and stop at the recovered tail. Append,
+    // AppendWith, Rotate and Trim return Status::ReadOnly. Anything a crashed
+    // writer left (a torn chunk, prepare-* files) is left as it is.
+    bool ReadOnly{false};
 };
 
 // Why the recovery scan in Open stopped. Every value is a normal end of log

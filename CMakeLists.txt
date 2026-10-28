@@ -76,6 +76,7 @@ add_journal_test(maintenance_test journal/tests/maintenance_test.cc)
 add_journal_test(journal_test journal/tests/journal_test.cc)
 add_journal_test(notify_test journal/tests/notify_test.cc)
 add_journal_test(replay_test journal/tests/replay_test.cc)
+add_journal_test(readonly_test journal/tests/readonly_test.cc)
 add_journal_test(stress_test journal/tests/stress_test.cc)
 add_journal_test(crash_test journal/tests/crash_test.cc)
 

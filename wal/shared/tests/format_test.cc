@@ -1,7 +1,7 @@
-#include "wal/shared/crc32c.h"
 #include "wal/shared/format.h"
 
 #include <gtest/gtest.h>
+#include <platform/crc32c.h>
 
 #include <cstring>
 #include <random>
@@ -11,23 +11,8 @@ using namespace magma;
 using namespace magma::shared_log;
 
 TEST(Crc32cTest, StandardCheckValue) {
-    EXPECT_EQ(0xe3069283u, Crc32c(0, "123456789", 9));
-    EXPECT_EQ(0xe3069283u, Crc32cPortable(0, "123456789", 9));
-}
-
-TEST(Crc32cTest, HardwareAndTableAgree) {
-    std::mt19937 rng(42);
-    std::vector<uint8_t> buf(10000);
-    for (auto& b : buf) {
-        b = static_cast<uint8_t>(rng());
-    }
-    for (size_t n : {0u, 1u, 7u, 8u, 9u, 31u, 32u, 33u, 1000u, 10000u}) {
-        EXPECT_EQ(Crc32cPortable(0, buf.data(), n), Crc32c(0, buf.data(), n))
-                << n;
-        EXPECT_EQ(Crc32cPortable(0x1234, buf.data() + 3, n),
-                  Crc32c(0x1234, buf.data() + 3, n))
-                << n;
-    }
+    EXPECT_EQ(0xe3069283u,
+              crc32c(reinterpret_cast<const uint8_t*>("123456789"), 9, 0));
 }
 
 // Golden bytes: any change to the record layout is a format change.

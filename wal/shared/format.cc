@@ -1,6 +1,6 @@
 #include "wal/shared/format.h"
 
-#include "wal/shared/crc32c.h"
+#include <platform/crc32c.h>
 
 #include <algorithm>
 #include <cstring>
@@ -16,15 +16,19 @@ bool allZero(const std::byte* p, size_t n) {
 uint32_t recordCrc(const RecordHeader& header, Slice payload) {
     RecordHeader h = header;
     h.Crc = 0;
-    uint32_t c = Crc32c(0, &h, sizeof(h));
+    uint32_t c = crc32c(reinterpret_cast<const uint8_t*>(&h), sizeof(h), 0);
     if (payload.Len()) {
-        c = Crc32c(c, payload.Data(), payload.Len());
+        c = crc32c(reinterpret_cast<const uint8_t*>(payload.Data()),
+                   payload.Len(),
+                   c);
     }
     return c;
 }
 
 uint32_t segmentHeaderCrc(const SegmentHeader& header) {
-    return Crc32c(0, &header, sizeof(header) - sizeof(header.Crc));
+    return crc32c(reinterpret_cast<const uint8_t*>(&header),
+                  sizeof(header) - sizeof(header.Crc),
+                  0);
 }
 
 } // namespace

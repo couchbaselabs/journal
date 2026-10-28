@@ -49,7 +49,6 @@ add_library(shared_log STATIC
     util/file/file_system.cc
     util/status.cc
     wal/shared/chunk_ring.cc
-    wal/shared/crc32c.cc
     wal/shared/format.cc
     wal/shared/log_directory.cc
     wal/shared/shared_log.cc)

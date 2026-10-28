@@ -28,7 +28,7 @@ struct Args {
     int streams = 32;
     int size = 16 * 1024;
     int seconds = 10;
-    int warmupSeconds = 1;
+    int warmupSeconds = 15;
     bool syncOnCommit = true;
     uint64_t segmentMB = 1024;
     uint32_t chunkKB = 8192;

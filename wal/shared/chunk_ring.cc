@@ -52,6 +52,11 @@ struct alignas(64) ChunkRing::Chunk {
     // reads base without a pin, so it is atomic against the next rotate.
     alignas(64) std::atomic<LSN> base{0};
     uint64_t end{0};
+    // What Durable() becomes once this chunk publishes: base + end, or the
+    // next segment's first record position when the chunk ends a segment
+    // (the unwritten rest is skipped, and a reader may start at Durable()).
+    LSN durableTo{0};
+    bool sealsSegment{false};
     Clock::time_point activated;
     std::byte* data{nullptr};
 };
@@ -102,6 +107,10 @@ Slice ChunkRing::Flush::Bytes() const {
                  AlignUp(chunk->end, BlockSize));
 }
 
+bool ChunkRing::Flush::SealsSegment() const {
+    return chunk->sealsSegment;
+}
+
 ChunkRing::ChunkRing(const Geometry& geometry,
                      uint32_t numChunks,
                      uint32_t maxInFlight,
@@ -146,7 +155,7 @@ ChunkRing::Chunk& ChunkRing::slot(uint64_t gen) const {
     return chunks[gen % numChunks];
 }
 
-void ChunkRing::rotate(Chunk& closing) {
+void ChunkRing::rotate(Chunk& closing, bool endSegment) {
     const uint64_t g = closing.gen.load(std::memory_order_relaxed);
     Chunk& n = slot(g + 1);
     uint32_t st = n.state.load(std::memory_order_acquire);
@@ -166,7 +175,19 @@ void ChunkRing::rotate(Chunk& closing) {
     // recovery can tell it from a chunk torn at that block (see
     // RecordFlags::Pad). The closer owns [end, capacity): no copy races it.
     const LSN closingBase = closing.base.load(std::memory_order_relaxed);
-    if (closing.end % BlockSize == 0 && closing.end < geometry.chunkSize) {
+    if (endSegment) {
+        FinishRecord(closing.data + closing.end,
+                     closingBase + closing.end,
+                     PadStreamId,
+                     0,
+                     SegmentEnd,
+                     epoch,
+                     0);
+        closing.end += RecordHeaderSize;
+        closing.committed.fetch_add(RecordHeaderSize,
+                                    std::memory_order_release);
+    } else if (closing.end % BlockSize == 0 &&
+               closing.end < geometry.chunkSize) {
         EncodeRecord(closing.data + closing.end,
                      closingBase + closing.end,
                      PadStreamId,
@@ -178,8 +199,12 @@ void ChunkRing::rotate(Chunk& closing) {
         closing.committed.fetch_add(RecordHeaderSize,
                                     std::memory_order_release);
     }
-    n.base.store(geometry.NextChunkBase(closingBase + closing.end),
-                 std::memory_order_relaxed);
+    const LSN nextBase =
+            endSegment ? geometry.NextSegmentBase(closingBase)
+                       : geometry.NextChunkBase(closingBase + closing.end);
+    closing.sealsSegment = endSegment;
+    closing.durableTo = endSegment ? nextBase : closingBase + closing.end;
+    n.base.store(nextBase, std::memory_order_relaxed);
     n.end = 0;
     n.committed.store(0, std::memory_order_relaxed);
     n.activated = Clock::now();
@@ -287,6 +312,54 @@ Status ChunkRing::AppendWith(uint32_t streamId,
         }
         if (failed.load(std::memory_order_acquire)) {
             return Failure();
+        }
+    }
+}
+
+Status ChunkRing::Rotate(LSN& newSegmentStart, bool& rotated) {
+    const uint64_t capacity = geometry.chunkSize;
+    for (;;) {
+        if (failed.load(std::memory_order_acquire)) {
+            return Failure();
+        }
+        const uint64_t idx = activeGen.load(std::memory_order_acquire);
+        Chunk& c = slot(idx);
+        c.pins.fetch_add(1, std::memory_order_seq_cst);
+        if (c.gen.load(std::memory_order_seq_cst) != idx) {
+            c.pins.fetch_sub(1, std::memory_order_release);
+            continue;
+        }
+        const LSN base = c.base.load(std::memory_order_relaxed);
+        const uint64_t segment = geometry.SegmentOf(base);
+        if (base == geometry.SegmentStart(segment) + SegmentHeaderSize &&
+            c.tail.load(std::memory_order_acquire) == 0) {
+            c.pins.fetch_sub(1, std::memory_order_release);
+            newSegmentStart = geometry.SegmentStart(segment);
+            rotated = false;
+            return Status::OK();
+        }
+        const uint64_t pos =
+                c.tail.fetch_add(capacity, std::memory_order_acq_rel);
+        if (pos >= capacity) {
+            // A writer is closing this chunk: wait for the next one.
+            c.pins.fetch_sub(1, std::memory_order_release);
+            while (activeGen.load(std::memory_order_acquire) == idx &&
+                   !failed.load(std::memory_order_acquire)) {
+                std::this_thread::yield();
+            }
+            continue;
+        }
+        // The unique closer, as in Append. The marker needs room in the
+        // chunk; when the last record leaves none, seal it plainly and
+        // end the segment in the next chunk, which is empty.
+        c.end = pos;
+        const bool room = pos + RecordHeaderSize <= capacity;
+        rotate(c, room);
+        c.pins.fetch_sub(1, std::memory_order_release);
+        if (room) {
+            newSegmentStart = geometry.SegmentStart(segment + 1);
+            rotated = true;
+            return Status::OK();
         }
     }
 }
@@ -403,8 +476,7 @@ void ChunkRing::Publish(Flush&& flush, const Status& writeStatus) {
             failed.store(true, std::memory_order_release);
         }
     } else if (!failed.load(std::memory_order_acquire)) {
-        durable.store(c.base.load(std::memory_order_relaxed) + c.end,
-                      std::memory_order_release);
+        durable.store(c.durableTo, std::memory_order_release);
     }
 
     inFlight.fetch_sub(1, std::memory_order_acq_rel);

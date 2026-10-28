@@ -91,6 +91,9 @@ public:
         // The chunk's bytes, zero padded up to BlockSize. Aligned for
         // O_DIRECT. Never crosses a segment (Geometry guarantees it).
         Slice Bytes() const;
+        // The chunk ends with a SegmentEnd marker: the next segment must
+        // exist before this one is published.
+        bool SealsSegment() const;
 
     private:
         friend class ChunkRing;
@@ -146,6 +149,17 @@ public:
                   Slice payload,
                   RecordSpan& span);
 
+    // Seals the active chunk with a SegmentEnd marker and starts the next at
+    // the first record position of the next segment, so every reservation
+    // made after this returns has an LSN >= newSegmentStart. Concurrent
+    // appends land in either chunk. When the active chunk is the first of
+    // its segment and nothing is reserved in it, nothing is done:
+    // `rotated` is false and newSegmentStart is that segment's start.
+    // Otherwise newSegmentStart is the next segment's start. Like an
+    // append it blocks only for backpressure, and fails with the ring's
+    // error once it has failed.
+    Status Rotate(LSN& newSegmentStart, bool& rotated);
+
     // Claims the oldest generation that has data, sealing it if it is still
     // active (subject to `urgency`). Never blocks on the claim lock: a
     // waiter that loses the race is covered by the winner. Returns nothing
@@ -181,7 +195,9 @@ private:
     // has published.
     const Chunk* holding(LSN lsn) const;
     // Prepares slot g+1 and makes it active. Only the closer of g calls it.
-    void rotate(Chunk& closing);
+    // endSegment: close with a SegmentEnd marker and start g+1 in the next
+    // segment. The caller has left room for the marker after `closing.end`.
+    void rotate(Chunk& closing, bool endSegment = false);
     bool forceSeal(Chunk& chunk);
     bool windowOpen(const Chunk& chunk) const;
 

@@ -128,6 +128,88 @@ TEST(ChunkRingTest, AppendWithFillsInPlaceAndAbortsAFailedFill) {
     EXPECT_EQ(2u, s.NAppends) << "an aborted fill is not an append";
 }
 
+TEST(ChunkRingTest, RotateEndsTheSegmentWithAMarkerAndStartsTheNext) {
+    auto ring = makeRing();
+    LSN start = 0;
+    bool rotated = true;
+    ASSERT_TRUE(ring->Rotate(start, rotated));
+    EXPECT_FALSE(rotated) << "nothing in the segment yet";
+    EXPECT_EQ(0u, start);
+
+    RecordSpan a{}, b{};
+    ASSERT_TRUE(ring->Append(1, 0, FirstFragment | LastFragment, "aaa", a));
+    ASSERT_TRUE(ring->Rotate(start, rotated));
+    EXPECT_TRUE(rotated);
+    EXPECT_EQ(Geo.SegmentStart(1), start);
+    ASSERT_TRUE(ring->Append(1, 1, FirstFragment | LastFragment, "bbb", b));
+    EXPECT_EQ(Geo.NextSegmentBase(a.begin), b.begin);
+    EXPECT_GE(b.begin, start);
+
+    // The new segment's first chunk is empty of marker and of records
+    // until bbb; rotating it again ends that segment too.
+    auto f = ring->TryClaim(ChunkRing::Urgency::Now);
+    ASSERT_TRUE(f);
+    EXPECT_TRUE(f->SealsSegment());
+    EXPECT_EQ(a.begin, f->Base());
+    const auto* p = reinterpret_cast<const std::byte*>(f->Bytes().Data());
+    ParsedRecord rec{};
+    RecoveryStop stop{};
+    ASSERT_EQ(RecordCheck::Valid,
+              CheckRecord(p + (a.end - a.begin),
+                          BlockSize - (a.end - a.begin),
+                          a.end,
+                          0,
+                          rec,
+                          stop));
+    EXPECT_TRUE(IsSegmentEnd(rec.header));
+    EXPECT_EQ(3u, rec.header.Epoch);
+    EXPECT_EQ(1u, parseChunk(*f, 3).size());
+    ring->Publish(std::move(*f), Status::OK());
+    EXPECT_EQ(b.begin, ring->Durable())
+            << "durability skips the unwritten rest of the segment";
+
+    auto g = ring->TryClaim(ChunkRing::Urgency::Now);
+    ASSERT_TRUE(g);
+    EXPECT_FALSE(g->SealsSegment());
+    ring->Publish(std::move(*g), Status::OK());
+    EXPECT_EQ(b.end, ring->Durable());
+}
+
+TEST(ChunkRingTest, RotateWithNoRoomForAMarkerEndsTheSegmentInTheNextChunk) {
+    auto ring = makeRing();
+    // 61440 + 4080 leaves 16 bytes of the 64 KiB chunk, short of a marker.
+    RecordSpan big{}, rest{}, after{};
+    ASSERT_TRUE(ring->Append(1,
+                             0,
+                             FirstFragment | LastFragment,
+                             std::string(Geo.MaxFragmentPayload(), 'x'),
+                             big));
+    ASSERT_TRUE(ring->Append(
+            1, 1, FirstFragment | LastFragment, std::string(4048, 'y'), rest));
+    ASSERT_EQ(rest.begin + 4080, rest.end);
+    ASSERT_EQ(ChunkSize - 16, rest.end - big.begin);
+    LSN start = 0;
+    bool rotated = false;
+    ASSERT_TRUE(ring->Rotate(start, rotated));
+    EXPECT_TRUE(rotated);
+    ASSERT_TRUE(ring->Append(1, 2, FirstFragment | LastFragment, "z", after));
+    EXPECT_EQ(Geo.NextSegmentBase(big.begin), after.begin);
+
+    auto f = ring->TryClaim(ChunkRing::Urgency::Now);
+    ASSERT_TRUE(f);
+    EXPECT_FALSE(f->SealsSegment()) << "no room: sealed like any chunk";
+    EXPECT_EQ(2u, parseChunk(*f, 3).size());
+    ring->Publish(std::move(*f), Status::OK());
+
+    auto g = ring->TryClaim(ChunkRing::Urgency::Now);
+    ASSERT_TRUE(g);
+    EXPECT_TRUE(g->SealsSegment()) << "the marker sits in a chunk of its own";
+    EXPECT_EQ(Geo.NextChunkBase(rest.end), g->Base());
+    EXPECT_EQ(0u, parseChunk(*g, 3).size());
+    ring->Publish(std::move(*g), Status::OK());
+    EXPECT_EQ(after.begin, ring->Durable());
+}
+
 TEST(ChunkRingTest, AppendThenClaimAndPublish) {
     auto ring = makeRing();
     EXPECT_EQ(SegmentHeaderSize, ring->Durable());

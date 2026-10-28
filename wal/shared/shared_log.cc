@@ -58,7 +58,15 @@ struct SharedLog::Impl {
         if (!flush) {
             return false;
         }
-        Status s = dir->Write(flush->Base(), flush->Bytes());
+        // Publishing a chunk that ends a segment moves Durable() into the
+        // next one, so that segment must exist by then.
+        Status s;
+        if (flush->SealsSegment()) {
+            s = dir->EnsureSegment(geometry.SegmentOf(flush->Base()) + 1);
+        }
+        if (s) {
+            s = dir->Write(flush->Base(), flush->Bytes());
+        }
         ring->Publish(std::move(*flush), s);
         notifyDurable();
         return true;
@@ -489,7 +497,7 @@ Status SharedLog::Open(SharedLogConfig config,
             maxInFlight,
             BatchWindow{d.config.MinFlushInterval, d.config.MinFlushBytes},
             rec.epoch,
-            d.geometry.NextChunkBase(rec.tail));
+            rec.next);
 
     for (uint32_t i = 0; i < maxInFlight; i++) {
         d.flushers.emplace_back([p = &d] { p->flusherLoop(); });
@@ -542,6 +550,12 @@ Status SharedLog::NewReader(LSN from, std::unique_ptr<LogReader>& out) const {
     }
     out.reset(new LogReader(std::move(reader)));
     return Status::OK();
+}
+
+Status SharedLog::Rotate(LSN& newSegmentStart) {
+    Impl& d = *impl;
+    bool rotated = false;
+    return d.ring->Rotate(newSegmentStart, rotated);
 }
 
 Status SharedLog::Trim(LSN keepFrom) {

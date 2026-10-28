@@ -41,6 +41,13 @@ enum RecordFlags : uint16_t {
     // A Pad with a payload is an aborted append: its fill callback failed
     // after the span was reserved (see AbortRecord).
     Pad = 1u << 2,
+    // The last record of the last chunk written into a segment that
+    // SharedLog::Rotate ended early; StreamId PadStreamId, no payload. The
+    // rest of the segment is unwritten, and the log continues at the first
+    // record position of the next segment. Valid only as a whole record
+    // that passes the epoch rule, so a torn or older-epoch marker ends the
+    // log like any other bad record. See IsSegmentEnd.
+    SegmentEnd = 1u << 3,
 };
 
 // StreamId of a Pad record. No stream is ever given this id.
@@ -81,6 +88,11 @@ struct SegmentHeader {
 #pragma pack(pop)
 
 static_assert(sizeof(RecordHeader) == 32);
+
+// A well-formed end-of-segment marker: see RecordFlags::SegmentEnd.
+inline bool IsSegmentEnd(const RecordHeader& h) {
+    return (h.Flags & SegmentEnd) && h.StreamId == PadStreamId && h.Len == 0;
+}
 static_assert(sizeof(SegmentHeader) == 44);
 inline constexpr uint32_t RecordHeaderSize = sizeof(RecordHeader);
 
@@ -100,6 +112,11 @@ struct Geometry {
     // BlockSize, past the segment header, and moved to the next segment when
     // a whole chunk would not fit. A chunk never straddles segments.
     LSN NextChunkBase(LSN end) const;
+
+    // First record position of the segment after the one holding `lsn`.
+    LSN NextSegmentBase(LSN lsn) const {
+        return SegmentStart(SegmentOf(lsn) + 1) + SegmentHeaderSize;
+    }
 
     uint64_t SegmentOf(LSN lsn) const {
         return lsn / segmentSize;

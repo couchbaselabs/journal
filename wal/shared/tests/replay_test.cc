@@ -3,6 +3,7 @@
 #include "wal/shared/tests/test_util.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <chrono>
 #include <map>
@@ -736,4 +737,196 @@ TEST_F(ReplayTest, AFailedFillLeavesNoRecordAndTheLogUsable) {
     const auto recs = readStream(*log, 0, log->Start());
     ASSERT_EQ(7u, recs.size());
     EXPECT_EQ("next life", recs.back().payload);
+}
+
+TEST_F(ReplayTest, RotateStartsTheNextAppendAtTheNewSegment) {
+    auto log = open();
+    auto s = stream(*log, 0);
+
+    // Nothing in segment 0 yet: no marker, no new segment.
+    LSN start = ~0ull;
+    ASSERT_TRUE(log->Rotate(start));
+    EXPECT_EQ(geometry().SegmentStart(0), start);
+    ASSERT_TRUE(log->Rotate(start));
+    EXPECT_EQ(geometry().SegmentStart(0), start);
+    EXPECT_EQ(0u, log->GetStats().NChunkWrites);
+    EXPECT_EQ(SegmentHeaderSize, append(*s, "first") - RecordSize(5));
+
+    ASSERT_TRUE(log->Rotate(start));
+    EXPECT_EQ(geometry().SegmentStart(1), start);
+    const LSN end = append(*s, "second");
+    EXPECT_EQ(start + SegmentHeaderSize + RecordSize(6), end);
+
+    // The segment after a rotation is empty again, so a second Rotate before
+    // anything is appended there changes nothing.
+    LSN again = 0;
+    ASSERT_TRUE(log->Rotate(again));
+    EXPECT_EQ(geometry().SegmentStart(2), again);
+    ASSERT_TRUE(log->Rotate(again));
+    EXPECT_EQ(geometry().SegmentStart(2), again);
+}
+
+TEST_F(ReplayTest, RecordsOnBothSidesOfARotationReplayInOrder) {
+    std::vector<std::string> want;
+    std::vector<LSN> ends;
+    {
+        auto log = open();
+        auto a = stream(*log, 0);
+        auto b = stream(*log, 1);
+        LSN start = 0;
+        auto put = [&](Stream& s, const std::string& payload, bool wait) {
+            ends.push_back(append(s, payload, wait));
+            want.push_back(payload);
+        };
+        put(*a, "a0", false);
+        put(*b, "b0", false);
+        // The marker follows the records in their own chunk.
+        ASSERT_TRUE(log->Rotate(start));
+        put(*a, "a1", true);
+        // Marker alone in a chunk: the chunk before it was flushed already.
+        ASSERT_TRUE(log->Rotate(start));
+        put(*b, "b1", true);
+        ASSERT_TRUE(log->Rotate(start));
+        // A fragmented record straddling nothing, then one rotation, then
+        // another fragmented record.
+        put(*a,
+            std::string(geometry().MaxFragmentPayload() * 2 + 10, 'F'),
+            true);
+        ASSERT_TRUE(log->Rotate(start));
+        put(*b, std::string(geometry().MaxFragmentPayload() + 10, 'G'), true);
+        put(*a, "a2", true);
+
+        auto check = [&](const SharedLog& l) {
+            Status st;
+            auto recs = readLog(l, l.Start(), &st);
+            EXPECT_TRUE(st) << st.String();
+            EXPECT_EQ(want, payloads(recs));
+            for (size_t i = 0; i < recs.size(); i++) {
+                EXPECT_EQ(ends[i], recs[i].end) << i;
+                if (i) {
+                    EXPECT_GE(recs[i].begin, recs[i - 1].end) << i;
+                }
+            }
+            // Resuming from where the first rotation fell, End of "b0"'s
+            // chunk neighbours, reads the rest through the marker.
+            auto tail = readLog(l, ends[1], &st);
+            EXPECT_TRUE(st) << st.String();
+            EXPECT_EQ(want.size() - 2, tail.size());
+        };
+        check(*log);
+
+        std::unique_ptr<LogReader> r;
+        ASSERT_TRUE(log->NewReader(log->Start(), r));
+        while (r->Valid()) {
+            r->Next();
+        }
+        ASSERT_TRUE(r->GetStatus());
+        // Durable() is a valid place to resume, even right after a marker.
+        std::unique_ptr<LogReader> r2;
+        ASSERT_TRUE(log->NewReader(r->ResumeFrom(), r2));
+        EXPECT_FALSE(r2->Valid());
+        EXPECT_TRUE(r2->GetStatus());
+    }
+    auto log = open();
+    Status st;
+    auto recs = readLog(*log, log->Start(), &st);
+    ASSERT_TRUE(st) << st.String();
+    EXPECT_EQ(want, payloads(recs));
+    auto s = stream(*log, 0);
+    EXPECT_GE(log->GetStats().RecoveredTail, ends.back());
+    const LSN end = append(*s, "after restart");
+    EXPECT_GT(end, ends.back());
+    want.push_back("after restart");
+    EXPECT_EQ(want, payloads(readLog(*log, log->Start())));
+}
+
+TEST_F(ReplayTest, ARestartRightAfterARotationContinuesInTheNewSegment) {
+    LSN start = 0;
+    LSN end = 0;
+    {
+        auto log = open();
+        auto s = stream(*log, 0);
+        end = append(*s, "old");
+        ASSERT_TRUE(log->Rotate(start));
+        // Nothing appended after the marker, so the marker's chunk is
+        // flushed by the destructor.
+    }
+    auto log = open();
+    auto s = stream(*log, 0);
+    EXPECT_GE(log->GetStats().RecoveredTail, end);
+    EXPECT_EQ(geometry().SegmentStart(1) + SegmentHeaderSize, log->Durable());
+    const LSN next = append(*s, "new");
+    EXPECT_EQ(start + SegmentHeaderSize + RecordSize(3), next);
+    EXPECT_EQ((std::vector<std::string>{"old", "new"}),
+              payloads(readLog(*log, log->Start())));
+}
+
+TEST_F(ReplayTest, TrimAtTheNewSegmentStartReclaimsTheOldSegment) {
+    auto log = open();
+    auto s = stream(*log, 0);
+    append(*s, "old 1");
+    append(*s, "old 2");
+    LSN start = 0;
+    ASSERT_TRUE(log->Rotate(start));
+    append(*s, "new 1");
+    ASSERT_TRUE(log->Trim(start));
+    ASSERT_TRUE(
+            waitFor([&] { return log->Start() == start + SegmentHeaderSize; }));
+    EXPECT_FALSE(exists(segmentPath(0)));
+    EXPECT_TRUE(exists(segmentPath(1)));
+    EXPECT_EQ((std::vector<std::string>{"new 1"}),
+              payloads(readLog(*log, log->Start())));
+    Status st;
+    readLog(*log, SegmentHeaderSize, &st);
+    EXPECT_EQ(Status::NotFound, st.ErrorCode());
+    append(*s, "new 2");
+    log.reset();
+
+    log = open();
+    EXPECT_EQ(start + SegmentHeaderSize, log->Start());
+    EXPECT_EQ((std::vector<std::string>{"new 1", "new 2"}),
+              payloads(readLog(*log, log->Start())));
+}
+
+TEST_F(ReplayTest, NothingAppendedAfterRotateReturnsLandsBelowItsStart) {
+    auto log = open();
+    constexpr int Writers = 4;
+    std::atomic<LSN> floor{0};
+    std::atomic<bool> stop{false};
+    std::atomic<int> violations{0};
+    std::vector<std::thread> threads;
+    for (int w = 0; w < Writers; w++) {
+        threads.emplace_back([&, w] {
+            auto s = stream(*log, w);
+            while (!stop.load()) {
+                const LSN returned = floor.load();
+                const std::string payload(100 + w, 'x');
+                LSN end = 0;
+                if (!s->Append(payload, end)) {
+                    violations++;
+                    return;
+                }
+                if (end - RecordSize(payload.size()) < returned) {
+                    violations++;
+                }
+            }
+        });
+    }
+    for (int i = 0; i < 20; i++) {
+        LSN start = 0;
+        ASSERT_TRUE(log->Rotate(start));
+        LSN prev = floor.load();
+        while (start > prev && !floor.compare_exchange_weak(prev, start)) {
+        }
+        std::this_thread::sleep_for(2ms);
+    }
+    stop = true;
+    for (auto& t : threads) {
+        t.join();
+    }
+    EXPECT_EQ(0, violations.load());
+    EXPECT_GE(log->GetStats().NSegmentsCreated, 10u);
+    Status st;
+    readLog(*log, log->Start(), &st);
+    EXPECT_TRUE(st) << st.String();
 }

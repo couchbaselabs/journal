@@ -373,3 +373,153 @@ TEST_F(ScannerTest, AChunkTornAtABlockBoundaryIsSealedWithAPad) {
     EXPECT_EQ(RecoveryStop::OlderEpoch, s->Stop());
     EXPECT_EQ(2u, s->MaxEpoch());
 }
+
+// Segment 0 holds the records, then a SegmentEnd marker right after them in
+// the same chunk; segment 1's first chunk holds more records.
+class SegmentEndTest : public ScannerTest {
+protected:
+    std::string marker(LSN at, uint32_t epoch) {
+        return encodeRecord(at, PadStreamId, 0, "", epoch, SegmentEnd);
+    }
+    // A chunk image whose last record is a marker stamped `markerEpoch`.
+    std::string endingChunk(LSN base,
+                            const std::vector<std::string>& payloads,
+                            uint32_t epoch,
+                            uint32_t markerEpoch,
+                            std::vector<Rec>& recs,
+                            LSN& end) {
+        std::string image = chunk(base, payloads, epoch, recs, end);
+        const std::string m = marker(end, markerEpoch);
+        image.replace(end - base, m.size(), m);
+        return image;
+    }
+};
+
+TEST_F(SegmentEndTest, AValidMarkerContinuesAtTheNextSegment) {
+    auto d = open();
+    const uint32_t epoch = rec.epoch;
+    std::vector<Rec> want;
+    LSN base = d->Start(), end = 0;
+    ASSERT_TRUE(d->Write(
+            base, endingChunk(base, {"a", "bb"}, epoch, epoch, want, end)));
+    const LSN next = geometry().NextSegmentBase(base);
+    LSN nextEnd = 0;
+    ASSERT_TRUE(d->Write(next, chunk(next, {"in 1"}, epoch, want, nextEnd)));
+
+    std::unique_ptr<Scanner> s;
+    expectSame(want, scanAll(*d, base, InvalidLSN, &s));
+    EXPECT_EQ(RecoveryStop::Unwritten, s->Stop());
+    EXPECT_EQ(nextEnd, s->Tail());
+    EXPECT_EQ(geometry().NextChunkBase(nextEnd), s->NextBase());
+
+    // A reader from the end of the last record before the marker.
+    expectSame({want[2]}, scanAll(*d, want[1].end, InvalidLSN));
+    // A bound below the next segment stops at the marker.
+    expectSame({want[0], want[1]}, scanAll(*d, base, next, &s));
+    EXPECT_TRUE(s->ReachedBound());
+    d.reset();
+
+    d = open();
+    EXPECT_EQ(nextEnd, rec.tail);
+    EXPECT_EQ(epoch + 1, rec.epoch);
+}
+
+TEST_F(SegmentEndTest, ALogEndingAtAMarkerStartsTheNextChunkInTheNextSegment) {
+    auto d = open();
+    const uint32_t epoch = rec.epoch;
+    std::vector<Rec> want;
+    LSN base = d->Start(), end = 0;
+    ASSERT_TRUE(
+            d->Write(base, endingChunk(base, {"a"}, epoch, epoch, want, end)));
+    d.reset();
+
+    // Without the marker the next chunk would follow in segment 0, and a
+    // later reader would skip it.
+    d = open();
+    EXPECT_EQ(end + RecordHeaderSize, rec.tail);
+    EXPECT_EQ(geometry().NextSegmentBase(base), rec.next);
+    d.reset();
+}
+
+TEST_F(SegmentEndTest, AMarkerAloneInAChunkIsFound) {
+    auto d = open();
+    const uint32_t epoch = rec.epoch;
+    std::vector<Rec> want;
+    LSN base = d->Start(), end = 0;
+    ASSERT_TRUE(d->Write(base, chunk(base, {"a"}, epoch, want, end)));
+    const LSN markerBase = geometry().NextChunkBase(end);
+    std::string image = marker(markerBase, epoch);
+    image.resize(BlockSize, '\0');
+    ASSERT_TRUE(d->Write(markerBase, image));
+    const LSN next = geometry().NextSegmentBase(base);
+    LSN nextEnd = 0;
+    ASSERT_TRUE(d->Write(next, chunk(next, {"b"}, epoch, want, nextEnd)));
+
+    expectSame(want, scanAll(*d, base, InvalidLSN));
+    // From mid-log, with no chunk extents to go by.
+    expectSame({want[1]}, scanAll(*d, want[0].end, InvalidLSN));
+}
+
+TEST_F(SegmentEndTest, ATornMarkerIsTheEndOfTheLog) {
+    auto d = open();
+    const uint32_t epoch = rec.epoch;
+    std::vector<Rec> want;
+    LSN base = d->Start(), end = 0;
+    std::string image = endingChunk(base, {"a", "bb"}, epoch, epoch, want, end);
+    image[end - base + 20] ^= 0x40; // inside the marker's header
+    ASSERT_TRUE(d->Write(base, image));
+    const LSN next = geometry().NextSegmentBase(base);
+    LSN nextEnd = 0;
+    std::vector<Rec> ignored;
+    ASSERT_TRUE(d->Write(next, chunk(next, {"in 1"}, epoch, ignored, nextEnd)));
+
+    std::unique_ptr<Scanner> s;
+    expectSame(want, scanAll(*d, base, InvalidLSN, &s));
+    EXPECT_EQ(RecoveryStop::TornRecord, s->Stop());
+    EXPECT_EQ(end, s->Tail());
+    d.reset();
+
+    // The next life continues in segment 0, behind the torn marker.
+    d = open();
+    EXPECT_EQ(end, rec.tail);
+    EXPECT_EQ(geometry().NextChunkBase(end), rec.next);
+    EXPECT_EQ(RecoveryStop::TornRecord, rec.stop);
+}
+
+TEST_F(SegmentEndTest, AMarkerFromAnOlderEpochIsIgnored) {
+    auto d = open();
+    const uint32_t epoch = rec.epoch + 1;
+    std::vector<Rec> want;
+    LSN base = d->Start(), end = 0;
+    ASSERT_TRUE(d->Write(
+            base, endingChunk(base, {"a", "bb"}, epoch, epoch - 1, want, end)));
+    const LSN next = geometry().NextSegmentBase(base);
+    LSN nextEnd = 0;
+    std::vector<Rec> ignored;
+    ASSERT_TRUE(d->Write(next, chunk(next, {"in 1"}, epoch, ignored, nextEnd)));
+
+    std::unique_ptr<Scanner> s;
+    expectSame(want, scanAll(*d, base, InvalidLSN, &s));
+    EXPECT_EQ(RecoveryStop::OlderEpoch, s->Stop());
+    EXPECT_EQ(end, s->Tail());
+    EXPECT_EQ(geometry().NextChunkBase(end), s->NextBase());
+}
+
+TEST_F(SegmentEndTest, ASegmentEndFlagOnADataRecordIsNotAMarker) {
+    auto d = open();
+    const uint32_t epoch = rec.epoch;
+    LSN base = d->Start();
+    std::string image = encodeRecord(base,
+                                     4,
+                                     0,
+                                     "data",
+                                     epoch,
+                                     FirstFragment | LastFragment | SegmentEnd);
+    image.resize(BlockSize, '\0');
+    ASSERT_TRUE(d->Write(base, image));
+    std::unique_ptr<Scanner> s;
+    auto got = scanAll(*d, base, InvalidLSN, &s);
+    ASSERT_EQ(1u, got.size());
+    EXPECT_EQ(base + RecordSize(4), s->Tail());
+    EXPECT_EQ(geometry().NextChunkBase(s->Tail()), s->NextBase());
+}

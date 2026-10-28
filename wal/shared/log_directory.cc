@@ -126,6 +126,8 @@ struct Scanner::Impl {
     // to: nothing below its bound is torn.
     std::optional<LSN> chunkStart;
     uint32_t maxEpoch{0};
+    // The last record yielded is a SegmentEnd marker.
+    bool sealed{false};
     bool valid{false};
     bool reachedBound{false};
     RecoveryStop stop{RecoveryStop::EmptyLog};
@@ -253,6 +255,7 @@ struct Scanner::Impl {
                 begin = pos;
                 tail = pos + current.size;
                 maxEpoch = std::max(maxEpoch, current.header.Epoch);
+                sealed = IsSegmentEnd(current.header);
                 valid = true;
                 return;
             case RecordCheck::Padding:
@@ -299,8 +302,14 @@ bool Scanner::Valid() const {
 }
 
 void Scanner::Next() {
-    impl->pos = impl->tail;
-    impl->advance();
+    Impl& d = *impl;
+    if (d.sealed) {
+        // The rest of the segment was never written.
+        d.moveToChunk(d.geometry.NextSegmentBase(d.begin));
+    } else {
+        d.pos = d.tail;
+    }
+    d.advance();
 }
 
 const RecordHeader& Scanner::Header() const {
@@ -337,6 +346,12 @@ RecoveryStop Scanner::Stop() const {
 
 uint32_t Scanner::MaxEpoch() const {
     return impl->maxEpoch;
+}
+
+LSN Scanner::NextBase() const {
+    const Impl& d = *impl;
+    return d.sealed ? d.geometry.NextSegmentBase(d.begin)
+                    : d.geometry.NextChunkBase(d.tail);
 }
 
 struct LogDirectory::Impl {
@@ -845,6 +860,7 @@ Status LogDirectory::Open(const SharedLogConfig& config,
     Recovery rec;
     if (listing.live.empty()) {
         rec.tail = 0;
+        rec.next = impl->geometry.NextChunkBase(0);
         rec.stop = RecoveryStop::EmptyLog;
     } else {
         const LSN start = impl->geometry.SegmentStart(listing.live.front()) +
@@ -857,6 +873,7 @@ Status LogDirectory::Open(const SharedLogConfig& config,
             return scan.GetStatus();
         }
         rec.tail = scan.Tail();
+        rec.next = scan.NextBase();
         rec.stop = scan.Stop();
         seenEpoch = std::max(seenEpoch, scan.MaxEpoch());
         if (rec.tail % BlockSize != 0) {
@@ -866,6 +883,7 @@ Status LogDirectory::Open(const SharedLogConfig& config,
             // left beyond it reads as a ghost.
             s = impl->sealTail(rec.tail, seenEpoch + 1);
             rec.tail += RecordHeaderSize;
+            rec.next = impl->geometry.NextChunkBase(rec.tail);
         }
         if (!s) {
             return s;
@@ -877,20 +895,17 @@ Status LogDirectory::Open(const SharedLogConfig& config,
     // The tail segment must carry this epoch before the first write; a new
     // one is stamped when it is built. Done here, ahead of any reader, so
     // the rewrite cannot race a header read.
-    const uint64_t tailSeg =
-            impl->geometry.SegmentOf(impl->geometry.NextChunkBase(rec.tail));
+    const uint64_t tailSeg = impl->geometry.SegmentOf(rec.next);
     if (std::binary_search(listing.live.begin(), listing.live.end(), tailSeg)) {
         s = impl->stampEpoch(tailSeg);
         if (!s) {
             return s;
         }
     }
-    impl->startSeg.store(
-            listing.live.empty()
-                    ? impl->geometry.SegmentOf(
-                              impl->geometry.NextChunkBase(rec.tail))
-                    : listing.live.front(),
-            std::memory_order_release);
+    impl->startSeg.store(listing.live.empty()
+                                 ? impl->geometry.SegmentOf(rec.next)
+                                 : listing.live.front(),
+                         std::memory_order_release);
     impl->recyclePool = std::move(listing.recycle);
 
     Impl* d = impl.get();
@@ -900,6 +915,10 @@ Status LogDirectory::Open(const SharedLogConfig& config,
     recovery = std::move(rec);
     out.reset(new LogDirectory(std::move(impl)));
     return Status::OK();
+}
+
+Status LogDirectory::EnsureSegment(uint64_t id) {
+    return impl->prepareSegment(id, false);
 }
 
 void LogDirectory::Reclaim(LSN keepFrom) {

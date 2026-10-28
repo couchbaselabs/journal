@@ -268,6 +268,25 @@ public:
     // not a record boundary or is past Durable().
     Status NewReader(LSN from, std::unique_ptr<LogReader>& out) const;
 
+    // Ends the current segment early: seals the active chunk with an
+    // end-of-segment marker and starts the next chunk at the first record
+    // position of the next segment. Every Append that starts after Rotate
+    // returns gets an LSN >= newSegmentStart, so Trim(newSegmentStart) can
+    // reclaim everything written before it once something in the new
+    // segment is durable (Trim never reclaims the segment holding
+    // Durable() - 1). Appends concurrent with Rotate land on either side.
+    //
+    // When the current segment holds no records yet this does nothing and
+    // newSegmentStart is that segment's start. The unwritten rest of the old
+    // segment is skipped by recovery and readers once the marker is durable
+    // (Durable() then moves to the next segment's first record position); a
+    // marker torn by a crash ends the log there, as any torn record does.
+    // The last record before the marker is ordinary: its End() is where the
+    // marker begins, and a reader started there skips it.
+    //
+    // Blocks only for backpressure. Fails only once the log has failed.
+    Status Rotate(LSN& newSegmentStart);
+
     // The caller needs nothing below keepFrom: with many streams that is
     // the minimum over their checkpoints. Segments wholly below
     // min(keepFrom, Durable() - 1) are reclaimed on the maintenance thread,

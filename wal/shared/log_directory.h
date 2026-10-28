@@ -33,8 +33,9 @@ namespace magma::shared_log {
 // by LogDirectory::Scan.
 //
 // Where the writer's placement rule allows a gap the cursor skips it (chunk
-// padding, the unused end of a segment). Anything else ends the scan with
-// a RecoveryStop. For recovery that is the tail; for a reader bounded by
+// padding, the unused end of a segment), and a valid SegmentEnd marker moves
+// it to the next segment's first record position. Anything else ends the scan
+// with a RecoveryStop. For recovery that is the tail; for a reader bounded by
 // Durable() it means the bytes below the bound are not what the writer
 // left, which the reader reports.
 class Scanner {
@@ -62,6 +63,10 @@ public:
     RecoveryStop Stop() const;
     // Highest epoch among the records seen.
     uint32_t MaxEpoch() const;
+    // Where the next chunk goes: Geometry::NextChunkBase(Tail()), except
+    // right after a SegmentEnd marker, where it is the next segment's first
+    // record position.
+    LSN NextBase() const;
 
 private:
     friend class LogDirectory;
@@ -73,9 +78,12 @@ private:
 class LogDirectory {
 public:
     struct Recovery {
-        // End of the last valid record; the ring starts at
-        // Geometry::NextChunkBase(tail).
+        // End of the last valid record.
         LSN tail{0};
+        // Where the ring starts: Geometry::NextChunkBase(tail), or the next
+        // segment's first record position when the log ends at a SegmentEnd
+        // marker.
+        LSN next{0};
         RecoveryStop stop{RecoveryStop::EmptyLog};
         // This life's epoch: one more than the highest in any segment header
         // or record. Stamped into the tail segment's header before Open
@@ -103,6 +111,11 @@ public:
     // maintenance thread for the next segment once this one is a quarter
     // used.
     Status Write(LSN lsn, Slice bytes);
+
+    // Makes sure segment `id` exists with this life's epoch and an open write
+    // handle, building it inline (not prewritten) if the maintenance thread
+    // has not. Waits for a build already in progress.
+    Status EnsureSegment(uint64_t id);
 
     // Asynchronously reclaims every segment wholly below keepFrom (park for
     // reuse up to MaxRecycledSegments, else unlink). Failures are counted

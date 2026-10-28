@@ -38,6 +38,8 @@ log->NotifyDurable(end, [=](Status s) {        // or ack without a thread
     reply(s);
 });
 
+LSN newSegment;
+log->Rotate(newSegment);                       // next Append is >= newSegment
 log->Trim(oldestNeededLsn);                    // reclaim happens off-thread
 uint64_t live = log->RetainedBytes();          // drives magma's MaxWALSize
 ```
@@ -143,6 +145,23 @@ segment where no new chunk can start. Open writes the same pad at a
 block-aligned recovered tail inside a torn chunk, stamped with the new
 epoch.
 
+`SharedLog::Rotate` ends the current segment early so a later `Trim` can
+reclaim it (a caller that drops an encryption key with its segments).
+It seals the active chunk with a `SegmentEnd` record (stream id `~0`, no
+payload) as the chunk's last record and starts the next chunk at the first
+record position of the next segment; the rest of the old segment is never
+written. If the marker leaves no room in the chunk, the chunk is sealed
+plainly and the marker goes alone into the next one. The marker is part of
+the format without a version bump: a log written without Rotate has none.
+A reader or recovery that finds a valid marker continues at the next
+segment's first record position. The marker obeys the epoch rule, so one
+that is torn, or older than the records before it, ends the log like any
+other bad record, and the next life writes behind it in the old segment. A
+chunk that ends a segment publishes `Durable()` at the next segment's first
+record position, after making sure that segment exists, so `Durable()` is
+still a position a reader can start from, and `Trim(newSegmentStart)`
+reclaims the old segment as soon as something in the new one is durable.
+
 Recovery scans from the oldest segment, deriving each chunk's extent from
 the segment start, exact fits, padding and pad records, and stops at the
 first position that is not a record, chunk padding, or the unused end of a
@@ -175,7 +194,8 @@ thread, so `Start()` may lag the call. The highest `keepFrom` wins and
 lowering it is ignored. It is not persisted: after a restart every segment
 that exists is kept until the caller trims again. Reclaimed files are parked
 as `recycle-<n>.wal` up to `MaxRecycledSegments` and reused, which keeps
-their extents written and each sync cheap.
+their extents written and each sync cheap. A segment that `Rotate` starts
+is built inline without the prewrite, so its first syncs cost more.
 
 ## Reading
 

@@ -15,7 +15,9 @@ namespace magma::journal {
 
 namespace detail {
 
-struct StreamEntry {
+// Written on every append. Own cache line, so appends to different streams do
+// not bounce a line shared by small heap neighbours.
+struct alignas(64) StreamEntry {
     explicit StreamEntry(uint32_t id) : id(id) {
     }
     const uint32_t id;

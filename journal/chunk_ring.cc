@@ -274,6 +274,9 @@ Status ChunkRing::AppendWith(uint32_t streamId,
             }
             const bool exactFit = pos + n == capacity;
             c.committed.fetch_add(n, std::memory_order_release);
+            if (pos == 0) {
+                recordsWake.Bump();
+            }
             if (filled) {
                 Counters::AppendStripe& k = counters->stripe();
                 k.nAppends.fetch_add(1, std::memory_order_relaxed);
@@ -356,6 +359,7 @@ Status ChunkRing::Rotate(LSN& newSegmentStart, bool& rotated) {
         const bool room = pos + RecordHeaderSize <= capacity;
         rotate(c, room);
         c.pins.fetch_sub(1, std::memory_order_release);
+        recordsWake.Bump();
         if (room) {
             newSegmentStart = geometry.SegmentStart(segment + 1);
             rotated = true;
@@ -562,6 +566,19 @@ bool ChunkRing::Drained() const {
     const uint32_t st = c.state.load(std::memory_order_acquire);
     return st == Free ||
            (st == Active && c.committed.load(std::memory_order_acquire) == 0);
+}
+
+void ChunkRing::WaitForRecords(const std::atomic<bool>& stopping) const {
+    // Word before state: a record or stop that the checks miss has bumped
+    // the word since, so the wait returns.
+    const uint32_t seen = recordsWake.Load();
+    if (Drained() && !stopping.load(std::memory_order_acquire)) {
+        recordsWake.Wait(seen);
+    }
+}
+
+void ChunkRing::WakeFlushers() {
+    recordsWake.Bump();
 }
 
 void ChunkRing::AddStats(Stats& s) const {

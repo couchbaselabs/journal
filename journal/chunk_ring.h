@@ -186,6 +186,12 @@ public:
     // True when nothing is sealed, in flight, or appended but unclaimed.
     // Meaningful only once no appender is running (shutdown).
     bool Drained() const;
+    // For an idle flusher: sleeps while the ring is drained, until the next
+    // record lands in an empty chunk, a Rotate, or WakeFlushers. Returns at
+    // once if `stopping` is set. May return early.
+    void WaitForRecords(const std::atomic<bool>& stopping) const;
+    // Call after setting the flag passed to WaitForRecords.
+    void WakeFlushers();
 
     void AddStats(Stats& stats) const;
 
@@ -222,6 +228,9 @@ private:
     std::atomic<uint32_t> inFlight{0};
     alignas(64) std::atomic<uint64_t> publishGen{0};
     WakeWord publishWake; // bumped after every publishGen advance
+    // Bumped by the first record of each chunk, so an idle flusher can sleep
+    // without a per-append cost.
+    alignas(64) WakeWord recordsWake;
 
     alignas(64) std::atomic<LSN> durable{0};
     alignas(64) mutable std::atomic<uint32_t> sleepers{0}; // in WaitDurable

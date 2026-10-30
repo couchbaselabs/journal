@@ -153,21 +153,29 @@ struct Journal::Impl {
     // Background flushers poll the same claim path as inline leaders. They
     // stay hot: a spinning flusher starts the next write the instant a
     // chunk has data, where waking a sleeping thread would land on the
-    // critical path of every commit.
+    // critical path of every commit. After ~100 ms without a write of their
+    // own they sleep until a record arrives, so an idle journal costs no CPU,
+    // and the wake costs an appender at most once per such idle period.
     void flusherLoop() {
         const auto nap = std::clamp(config.MinFlushInterval,
                                     std::chrono::microseconds(10),
                                     std::chrono::microseconds(200));
+        constexpr uint32_t spins = 256;
+        const uint32_t parkAfter =
+                spins + uint32_t(std::chrono::microseconds(100'000) / nap);
         uint32_t idle = 0;
         while (!stopping.load(std::memory_order_acquire)) {
             if (flushOnce(ChunkRing::Urgency::Batched)) {
                 idle = 0;
                 continue;
             }
-            if (++idle < 256) {
+            if (++idle < spins) {
                 CpuRelax();
-            } else {
+            } else if (idle < parkAfter) {
                 std::this_thread::sleep_for(nap);
+            } else {
+                ring->WaitForRecords(stopping);
+                idle = 0;
             }
         }
         while (!ring->Drained()) {
@@ -191,6 +199,9 @@ struct Journal::Impl {
     // closes the directory.
     void shutdown() {
         stopping.store(true, std::memory_order_release);
+        if (ring) {
+            ring->WakeFlushers();
+        }
         for (auto& t : flushers) {
             t.join();
         }

@@ -106,6 +106,21 @@ TEST_F(NotifyTest, FiresFromABackgroundFlusherWithoutAWaiter) {
     EXPECT_EQ(0u, log->GetStats().NLeaderFlushes);
 }
 
+// Long enough idle for the flushers to sleep until a record arrives.
+TEST_F(NotifyTest, FiresFromAFlusherAfterTheJournalIdles) {
+    config.MinFlushInterval = 200us;
+    auto log = open();
+    auto s = stream(*log, 0);
+    for (int i = 0; i < 3; i++) {
+        std::this_thread::sleep_for(300ms);
+        std::atomic<bool> fired{false};
+        log->NotifyDurable(append(*s, std::string(100, 'x')),
+                           [&](Status st) { fired = bool(st); });
+        ASSERT_TRUE(waitFor([&] { return fired.load(); })) << i;
+    }
+    EXPECT_EQ(0u, log->GetStats().NLeaderFlushes);
+}
+
 TEST_F(NotifyTest, IsNotAWaiterAndLeavesTheBatchWindowClosed) {
     config.MinFlushInterval = 30s;
     auto log = open();

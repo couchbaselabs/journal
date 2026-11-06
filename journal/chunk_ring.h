@@ -170,9 +170,9 @@ public:
     // Claims the oldest generation that has data, sealing it if it is still
     // active (subject to `urgency`). Never blocks on the claim lock: a
     // waiter that loses the race is covered by the winner. Returns nothing
-    // when there is no data, the window says wait, or maxInFlight claims are
-    // already out. Waits (spinning) for in-progress copies into the claimed
-    // chunk to finish.
+    // when there is no data, the window says wait, or maxInFlight claimed
+    // chunks are not yet published. Waits (spinning) for in-progress copies
+    // into the claimed chunk to finish.
     std::optional<Flush> TryClaim(Urgency urgency);
 
     // Returns a claimed chunk and its write's outcome. Never waits: it

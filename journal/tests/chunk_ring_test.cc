@@ -562,10 +562,11 @@ TEST(ChunkRingTest, AWriteThatFinishesFirstWaitsForNoOneAndPublishesLater) {
     ASSERT_TRUE(second);
     EXPECT_EQ(2u, ring->InFlight());
 
-    // Returns at once, frees its write slot, and leaves no hole.
+    // Returns at once and leaves no hole. Its chunk stays in flight until
+    // it publishes, so a finished flusher cannot claim ahead of the head.
     ring->Publish(std::move(*second), Status::OK());
     EXPECT_EQ(start, ring->Durable());
-    EXPECT_EQ(1u, ring->InFlight());
+    EXPECT_EQ(2u, ring->InFlight());
 
     ring->Publish(std::move(*first), Status::OK());
     EXPECT_EQ(b.end, ring->Durable());

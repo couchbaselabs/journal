@@ -522,9 +522,14 @@ void ChunkRing::Publish(Flush&& flush, const Status& writeStatus) {
         }
         c.state.notify_all();
     }
-    // After the drain and the wakes: Drained() reads no in-flight write as
-    // all published, and the ring may be destroyed once it does.
-    inFlight.fetch_sub(1, std::memory_order_acq_rel);
+    // A chunk stays in flight until it publishes, not until its write
+    // returns: else a flusher that finished out of order claims at once,
+    // seals the active chunk early and writes smaller batches.
+    // After the wakes: the ring may be destroyed once Drained() holds.
+    if (last > first) {
+        inFlight.fetch_sub(static_cast<uint32_t>(last - first),
+                           std::memory_order_acq_rel);
+    }
 }
 
 LSN ChunkRing::Durable() const {

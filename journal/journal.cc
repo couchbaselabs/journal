@@ -2,6 +2,7 @@
 
 #include "journal/chunk_ring.h"
 #include "journal/log_directory.h"
+#include "journal/thread_name.h"
 
 #include <algorithm>
 #include <cstring>
@@ -495,7 +496,10 @@ Journal::~Journal() {
     // caller holds a reference for the call, so the last one never drops
     // there.
     if (impl->onFlusher()) {
-        std::thread([impl = std::move(impl)] { impl->shutdown(); }).detach();
+        std::thread([impl = std::move(impl)] {
+            detail::SetThreadName("jnl:shutdown");
+            impl->shutdown();
+        }).detach();
         return;
     }
     impl->shutdown();
@@ -537,7 +541,10 @@ Status Journal::Open(Config config, std::shared_ptr<Journal>& out) {
             rec.next);
 
     for (uint32_t i = 0; i < maxInFlight; i++) {
-        d.flushers.emplace_back([p = &d] { p->flusherLoop(); });
+        d.flushers.emplace_back([p = &d, i] {
+            detail::SetThreadName("jnl:flusher:" + std::to_string(i));
+            p->flusherLoop();
+        });
     }
     out.reset(new Journal(std::move(impl)));
     return Status::OK();

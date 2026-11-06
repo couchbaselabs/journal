@@ -3,6 +3,7 @@
 // WriteDocs. Reports throughput, syncs per second and commit latency
 // percentiles, plus the flush-path breakdown from GetStats.
 #include "journal/journal.h"
+#include "journal/thread_name.h"
 
 #include <sys/resource.h>
 
@@ -186,6 +187,7 @@ int main(int argc, char** argv) {
     std::vector<std::thread> threads;
     for (int t = 0; t < a.threads; t++) {
         threads.emplace_back([&, t] {
+            detail::SetThreadName("jb:writer:" + std::to_string(t));
             Stream& st = *streams[t % a.streams];
             std::string payload(a.size, char('a' + t % 26));
             lat[t].reserve(1 << 20);
@@ -220,6 +222,7 @@ int main(int argc, char** argv) {
     std::thread trimmer;
     if (a.trimLagMB) {
         trimmer = std::thread([&] {
+            detail::SetThreadName("jb:trimmer");
             const LSN lag = a.trimLagMB << 20;
             while (!stop.load(std::memory_order_relaxed)) {
                 LSN tail = 0;

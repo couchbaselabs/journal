@@ -1,6 +1,7 @@
 #include "journal/log_directory.h"
 
 #include "journal/chunk_ring.h"
+#include "journal/thread_name.h"
 
 #include <algorithm>
 #include <atomic>
@@ -923,7 +924,10 @@ Status LogDirectory::Open(const Config& config,
     if (!readOnly) {
         impl->recyclePool = std::move(listing.recycle);
         Impl* d = impl.get();
-        d->maintenance = std::thread([d] { d->maintenanceLoop(); });
+        d->maintenance = std::thread([d] {
+            SetThreadName("jnl:maint");
+            d->maintenanceLoop();
+        });
         d->requestSegment(tailSeg);
     }
 

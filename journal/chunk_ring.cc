@@ -61,6 +61,11 @@ struct alignas(64) ChunkRing::Chunk {
     LSN durableTo{0};
     bool sealsSegment{false};
     Clock::time_point activated;
+    // Set by Publish once the chunk's write returns, for whichever Publish
+    // reaches it in generation order. Guarded by publishMutex.
+    bool written{false};
+    Status writeStatus;
+    Clock::time_point writtenAt;
     std::byte* data{nullptr};
 };
 
@@ -455,44 +460,47 @@ std::optional<ChunkRing::Flush> ChunkRing::TryClaim(Urgency urgency) {
 }
 
 void ChunkRing::Publish(Flush&& flush, const Status& writeStatus) {
-    Chunk& c = *flush.chunk;
-    const uint64_t g = flush.gen;
+    Chunk& mine = *flush.chunk;
     flush.chunk = nullptr;
 
     // Durability is published strictly in generation order, so a reader
-    // never sees a hole.
-    const auto t0 = Clock::now();
-    for (int spin = 0;; spin++) {
-        const uint32_t seen = publishWake.Load();
-        if (publishGen.load(std::memory_order_acquire) == g) {
-            break;
+    // never sees a hole. Writes finish out of order (striped devices), and
+    // a flusher that waited here for the ones ahead would hold its write
+    // slot idle; instead the write that completes the head publishes the
+    // whole written prefix.
+    {
+        std::lock_guard<std::mutex> lk(publishMutex);
+        mine.written = true;
+        mine.writeStatus = writeStatus;
+        mine.writtenAt = Clock::now();
+        for (;;) {
+            const uint64_t g = publishGen.load(std::memory_order_relaxed);
+            Chunk& c = slot(g);
+            if (c.gen.load(std::memory_order_acquire) != g || !c.written) {
+                break;
+            }
+            c.written = false;
+            bump(counters->publishWaitUsMax,
+                 counters->publishWaitUsTotal,
+                 usSince(c.writtenAt));
+            if (!c.writeStatus) {
+                std::lock_guard<std::mutex> fl(failureMutex);
+                if (!failed.load(std::memory_order_relaxed)) {
+                    failure = c.writeStatus;
+                    failed.store(true, std::memory_order_release);
+                }
+            } else if (!failed.load(std::memory_order_acquire)) {
+                durable.store(c.durableTo, std::memory_order_release);
+            }
+            c.writeStatus = Status::OK();
+            c.published.Bump();
+            c.state.store(Free, std::memory_order_release);
+            c.state.notify_all();
+            publishGen.store(g + 1, std::memory_order_release);
         }
-        // The earlier chunk usually publishes within microseconds; a
-        // short spin catches it without a futex sleep and wake.
-        if (spin < 128) {
-            CpuRelax();
-            continue;
-        }
-        publishWake.Wait(seen);
     }
-    bump(counters->publishWaitUsMax, counters->publishWaitUsTotal, usSince(t0));
-
-    if (!writeStatus) {
-        std::lock_guard<std::mutex> lk(failureMutex);
-        if (!failed.load(std::memory_order_relaxed)) {
-            failure = writeStatus;
-            failed.store(true, std::memory_order_release);
-        }
-    } else if (!failed.load(std::memory_order_acquire)) {
-        durable.store(c.durableTo, std::memory_order_release);
-    }
-
+    // After the drain: Drained() reads no in-flight write as all published.
     inFlight.fetch_sub(1, std::memory_order_acq_rel);
-    c.published.Bump();
-    c.state.store(Free, std::memory_order_release);
-    c.state.notify_all();
-    publishGen.store(g + 1, std::memory_order_release);
-    publishWake.Bump();
 }
 
 LSN ChunkRing::Durable() const {

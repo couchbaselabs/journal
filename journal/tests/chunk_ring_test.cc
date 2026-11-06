@@ -456,6 +456,7 @@ TEST(ChunkRingTest, ManyWritersAndOutOfOrderFlushersLoseNothing) {
     std::mutex seenMutex;
     std::vector<Seen> seen;
     std::vector<std::pair<LSN, LSN>> chunks; // (base, end) in publish order
+    std::map<LSN, LSN> written;              // base -> end, write returned
     std::atomic<uint64_t> flushCount{0};
 
     auto flusher = [&](int id) {
@@ -472,14 +473,24 @@ TEST(ChunkRingTest, ManyWritersAndOutOfOrderFlushersLoseNothing) {
             std::this_thread::sleep_for(std::chrono::microseconds(rng() % 300));
             const LSN base = f->Base();
             const LSN end = base + f->Bytes().Len();
-            const LSN lastEnd = recs.empty() ? base : recs.back().end;
             EXPECT_FALSE(recs.empty());
+            {
+                std::lock_guard<std::mutex> lk(seenMutex);
+                written.emplace(base, end);
+            }
             ring->Publish(std::move(*f), Status::OK());
             const LSN durable = ring->Durable();
             std::lock_guard<std::mutex> lk(seenMutex);
-            // In-order publication: our chunk is durable once Publish
-            // returns, and so is everything before it.
-            EXPECT_GE(durable, lastEnd);
+            // In-order publication: Durable() never passes a chunk whose
+            // write has not returned, however the writes complete.
+            LSN prefixEnd = written.begin()->second;
+            for (auto it = std::next(written.begin());
+                 it != written.end() &&
+                 it->first == Geo.NextChunkBase(prefixEnd);
+                 ++it) {
+                prefixEnd = it->second;
+            }
+            EXPECT_LE(durable, prefixEnd);
             chunks.emplace_back(base, end);
             seen.insert(seen.end(), recs.begin(), recs.end());
             flushCount++;
@@ -537,6 +548,45 @@ TEST(ChunkRingTest, ManyWritersAndOutOfOrderFlushersLoseNothing) {
     ring->AddStats(st);
     EXPECT_EQ(flushCount.load(), chunks.size());
     EXPECT_GT(st.NAppends, 0u);
+}
+
+TEST(ChunkRingTest, AWriteThatFinishesFirstWaitsForNoOneAndPublishesLater) {
+    auto ring = makeRing();
+    const LSN start = ring->Durable();
+    RecordSpan a{}, b{};
+    ASSERT_TRUE(ring->Append(1, 0, FirstFragment | LastFragment, "aaaa", a));
+    auto first = ring->TryClaim(ChunkRing::Urgency::Now);
+    ASSERT_TRUE(first);
+    ASSERT_TRUE(ring->Append(1, 1, FirstFragment | LastFragment, "bbbb", b));
+    auto second = ring->TryClaim(ChunkRing::Urgency::Now);
+    ASSERT_TRUE(second);
+    EXPECT_EQ(2u, ring->InFlight());
+
+    // Returns at once, frees its write slot, and leaves no hole.
+    ring->Publish(std::move(*second), Status::OK());
+    EXPECT_EQ(start, ring->Durable());
+    EXPECT_EQ(1u, ring->InFlight());
+
+    ring->Publish(std::move(*first), Status::OK());
+    EXPECT_EQ(b.end, ring->Durable());
+    EXPECT_EQ(0u, ring->InFlight());
+    EXPECT_TRUE(ring->Drained());
+}
+
+TEST(ChunkRingTest, AFailedWriteBehindAnUnfinishedOneLatchesInOrder) {
+    auto ring = makeRing();
+    RecordSpan a{}, b{};
+    ASSERT_TRUE(ring->Append(1, 0, FirstFragment | LastFragment, "aaaa", a));
+    auto first = ring->TryClaim(ChunkRing::Urgency::Now);
+    ASSERT_TRUE(ring->Append(1, 1, FirstFragment | LastFragment, "bbbb", b));
+    auto second = ring->TryClaim(ChunkRing::Urgency::Now);
+    ASSERT_TRUE(first && second);
+
+    ring->Publish(std::move(*second), Status(Status::IOError, "boom"));
+    EXPECT_FALSE(ring->Failed()) << "latched only at its turn";
+    ring->Publish(std::move(*first), Status::OK());
+    EXPECT_EQ(a.end, ring->Durable());
+    EXPECT_EQ(Status::IOError, ring->Failure().ErrorCode());
 }
 
 TEST(ChunkRingTest, AChunkEndingOnABlockBoundaryGetsAPadRecord) {

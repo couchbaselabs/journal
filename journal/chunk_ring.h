@@ -168,9 +168,11 @@ public:
     // chunk to finish.
     std::optional<Flush> TryClaim(Urgency urgency);
 
-    // Returns a claimed chunk. Waits for every earlier claim to be
-    // published, then advances Durable() to the chunk's end (or latches
-    // `writeStatus` if it failed) and frees the slot.
+    // Returns a claimed chunk and its write's outcome. Never waits: it
+    // publishes, in generation order, every written chunk at the head of
+    // the ring (each advances Durable() to its end, or latches its failed
+    // status, and frees its slot). A chunk behind an unfinished write is
+    // left for that write's Publish.
     void Publish(Flush&& flush, const Status& writeStatus);
 
     LSN Durable() const;
@@ -229,8 +231,10 @@ private:
     alignas(64) std::mutex claimMutex;
     std::atomic<uint64_t> claimGen{0}; // advanced under claimMutex
     std::atomic<uint32_t> inFlight{0};
-    alignas(64) std::atomic<uint64_t> publishGen{0};
-    WakeWord publishWake; // bumped after every publishGen advance
+    // Serializes publishing; held only to drain written chunks, never
+    // across a write.
+    alignas(64) std::mutex publishMutex;
+    std::atomic<uint64_t> publishGen{0}; // advanced under publishMutex
     // Bumped by the first record of each chunk, so an idle flusher can sleep
     // without a per-append cost.
     alignas(64) WakeWord recordsWake;

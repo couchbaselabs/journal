@@ -31,29 +31,30 @@ void bump(std::atomic<uint64_t>& max,
 
 } // namespace
 
-struct alignas(64) ChunkRing::Chunk {
+struct alignas(HotLine) ChunkRing::Chunk {
     // Reservation cursor. Writers fetch_add. Reset only by rotate.
-    alignas(64) std::atomic<uint64_t> tail{0};
+    alignas(HotLine) std::atomic<uint64_t> tail{0};
     // Bytes fully copied into this chunk.
-    alignas(64) std::atomic<uint64_t> committed{0};
-    alignas(64) std::atomic<uint32_t> state{Free};
-    // A WaitDurable sleeper woke the flushers for this generation.
-    // Reset by rotate.
-    mutable std::atomic<bool> flushersWoken{false};
+    alignas(HotLine) std::atomic<uint64_t> committed{0};
+    alignas(HotLine) std::atomic<uint32_t> state{Free};
+    // A WaitDurable caller sleeps on this generation while it is open: it
+    // opens the batch window and has woken the napping flushers. Reset by
+    // rotate.
+    mutable std::atomic<bool> awaited{false};
     // Writers that currently hold a pointer to this chunk.
-    alignas(64) std::atomic<uint64_t> pins{0};
+    alignas(HotLine) std::atomic<uint64_t> pins{0};
     // Generation this slot serves. Stored before rotate waits for pins to
     // drain, so a writer that pins late always sees the mismatch.
-    alignas(64) std::atomic<uint64_t> gen{0};
+    alignas(HotLine) std::atomic<uint64_t> gen{0};
     // Bumped by every publish of this slot, success or failure. Waiters
     // for an LSN in the chunk sleep on it, and each one counts itself in
     // and out, so nothing read per append shares this line.
-    alignas(64) WakeWord published;
+    alignas(HotLine) WakeWord published;
 
     // Written only by the closer (or the constructor) before the chunk is
     // made active; read by writers and the flusher after that. A waiter
     // reads base without a pin, so it is atomic against the next rotate.
-    alignas(64) std::atomic<LSN> base{0};
+    alignas(HotLine) std::atomic<LSN> base{0};
     uint64_t end{0};
     // What Durable() becomes once this chunk publishes: base + end, or the
     // next segment's first record position when the chunk ends a segment
@@ -216,7 +217,7 @@ void ChunkRing::rotate(Chunk& closing, bool endSegment) {
     n.end = 0;
     n.committed.store(0, std::memory_order_relaxed);
     n.activated = Clock::now();
-    n.flushersWoken.store(false, std::memory_order_relaxed);
+    n.awaited.store(false, std::memory_order_relaxed);
     n.tail.store(0, std::memory_order_release);
     n.state.store(Active, std::memory_order_release);
 
@@ -390,7 +391,7 @@ bool ChunkRing::forceSeal(Chunk& c) {
 }
 
 bool ChunkRing::windowOpen(const Chunk& c) const {
-    if (sleepers.load(std::memory_order_acquire) != 0) {
+    if (c.awaited.load(std::memory_order_acquire)) {
         return true;
     }
     const auto age = std::chrono::duration_cast<std::chrono::microseconds>(
@@ -541,19 +542,18 @@ void ChunkRing::WaitDurable(LSN lsn) const {
             failed.load(std::memory_order_acquire)) {
             return;
         }
-        // A sleeper opens the batch window: otherwise a waiter that lost
-        // the claim race to a batching flusher sleeps until the window
-        // expires. The first sleeper on a still-open chunk also wakes
-        // napping flushers, else the chunk can sit unclaimed for a whole
-        // nap; a claimed chunk needs no one.
-        sleepers.fetch_add(1, std::memory_order_acq_rel);
+        // A sleeper on a still-open chunk opens its batch window (else a
+        // waiter that lost the claim race to a batching flusher sleeps until
+        // the window expires) and wakes napping flushers (else the chunk can
+        // sit unclaimed for a whole nap). A claimed chunk needs no one. Once
+        // per generation: every waiter writing one shared word would bounce
+        // it between cores on every commit.
         if (c->state.load(std::memory_order_acquire) == Active &&
-            !c->flushersWoken.load(std::memory_order_relaxed) &&
-            !c->flushersWoken.exchange(true, std::memory_order_acq_rel)) {
+            !c->awaited.load(std::memory_order_relaxed) &&
+            !c->awaited.exchange(true, std::memory_order_acq_rel)) {
             napWake.Bump();
         }
         c->published.Wait(seq);
-        sleepers.fetch_sub(1, std::memory_order_acq_rel);
     }
 }
 

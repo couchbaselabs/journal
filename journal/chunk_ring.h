@@ -70,6 +70,11 @@ private:
     Status (*call)(const void*, LSN, char*);
 };
 
+// Words written per chunk or per wait sit HotLine apart: Intel's
+// adjacent-line prefetch couples lines in 128-byte pairs, so 64 bytes apart
+// a write still invalidates the neighbour that every append or wait reads.
+inline constexpr size_t HotLine = 128;
+
 struct BatchWindow {
     std::chrono::microseconds minInterval;
     uint32_t minBytes;
@@ -178,7 +183,7 @@ public:
     LSN Durable() const;
     // Blocks until Durable() >= lsn or the ring has failed. Sleeps on the
     // chunk holding lsn, so a publish wakes only the waiters it satisfies.
-    // While anyone sleeps here, Batched claims ignore the batch window.
+    // A sleeper on an open chunk opens that chunk's batch window.
     void WaitDurable(LSN lsn) const;
     uint32_t InFlight() const;
     // OK until a publish fails; then that error, forever. Failed() is the
@@ -224,27 +229,29 @@ private:
     std::atomic<bool> failed{false};
 
     // Read by every append, written once per rotation.
-    alignas(64) std::atomic<uint64_t> activeGen{0};
+    alignas(HotLine) std::atomic<uint64_t> activeGen{0};
 
     // Guards only the choice of the next generation to claim; the write
     // itself runs outside it so up to maxInFlight writes overlap.
-    alignas(64) std::mutex claimMutex;
+    alignas(HotLine) std::mutex claimMutex;
     std::atomic<uint64_t> claimGen{0}; // advanced under claimMutex
-    std::atomic<uint32_t> inFlight{0};
+    // Read by every waiter; apart from claimMutex, which flushers and
+    // waiters write on every try.
+    alignas(HotLine) std::atomic<uint32_t> inFlight{0};
     // Serializes publishing; held only to drain written chunks, never
     // across a write.
-    alignas(64) std::mutex publishMutex;
-    std::atomic<uint64_t> publishGen{0}; // advanced under publishMutex
+    alignas(HotLine) std::mutex publishMutex;
+    // Advanced under publishMutex; read by every wait (holding()).
+    alignas(HotLine) std::atomic<uint64_t> publishGen{0};
     // Bumped by the first record of each chunk, so an idle flusher can sleep
     // without a per-append cost.
-    alignas(64) WakeWord recordsWake;
+    alignas(HotLine) WakeWord recordsWake;
     // Bumped by the first WaitDurable sleeper on a still-open chunk: the
     // one moment a napping flusher is on a commit's critical path.
-    alignas(64) mutable WakeWord napWake;
+    alignas(HotLine) mutable WakeWord napWake;
 
-    alignas(64) std::atomic<LSN> durable{0};
-    alignas(64) mutable std::atomic<uint32_t> sleepers{0}; // in WaitDurable
-    alignas(64) mutable std::mutex failureMutex;
+    alignas(HotLine) std::atomic<LSN> durable{0};
+    alignas(HotLine) mutable std::mutex failureMutex;
     Status failure; // guarded by failureMutex; set once
 
     struct Counters; // relaxed atomics, cache-line separated

@@ -173,7 +173,7 @@ struct Journal::Impl {
             if (++idle < spins) {
                 CpuRelax();
             } else if (idle < parkAfter) {
-                std::this_thread::sleep_for(nap);
+                ring->Nap(nap);
             } else {
                 ring->WaitForRecords(stopping);
                 idle = 0;

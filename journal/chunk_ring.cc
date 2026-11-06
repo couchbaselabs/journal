@@ -37,6 +37,9 @@ struct alignas(64) ChunkRing::Chunk {
     // Bytes fully copied into this chunk.
     alignas(64) std::atomic<uint64_t> committed{0};
     alignas(64) std::atomic<uint32_t> state{Free};
+    // A WaitDurable sleeper woke the flushers for this generation.
+    // Reset by rotate.
+    mutable std::atomic<bool> flushersWoken{false};
     // Writers that currently hold a pointer to this chunk.
     alignas(64) std::atomic<uint64_t> pins{0};
     // Generation this slot serves. Stored before rotate waits for pins to
@@ -208,6 +211,7 @@ void ChunkRing::rotate(Chunk& closing, bool endSegment) {
     n.end = 0;
     n.committed.store(0, std::memory_order_relaxed);
     n.activated = Clock::now();
+    n.flushersWoken.store(false, std::memory_order_relaxed);
     n.tail.store(0, std::memory_order_release);
     n.state.store(Active, std::memory_order_release);
 
@@ -531,8 +535,15 @@ void ChunkRing::WaitDurable(LSN lsn) const {
         }
         // A sleeper opens the batch window: otherwise a waiter that lost
         // the claim race to a batching flusher sleeps until the window
-        // expires.
+        // expires. The first sleeper on a still-open chunk also wakes
+        // napping flushers, else the chunk can sit unclaimed for a whole
+        // nap; a claimed chunk needs no one.
         sleepers.fetch_add(1, std::memory_order_acq_rel);
+        if (c->state.load(std::memory_order_acquire) == Active &&
+            !c->flushersWoken.load(std::memory_order_relaxed) &&
+            !c->flushersWoken.exchange(true, std::memory_order_acq_rel)) {
+            napWake.Bump();
+        }
         c->published.Wait(seq);
         sleepers.fetch_sub(1, std::memory_order_acq_rel);
     }
@@ -575,6 +586,10 @@ void ChunkRing::WaitForRecords(const std::atomic<bool>& stopping) const {
     if (Drained() && !stopping.load(std::memory_order_acquire)) {
         recordsWake.Wait(seen);
     }
+}
+
+void ChunkRing::Nap(std::chrono::microseconds d) const {
+    napWake.WaitFor(napWake.Load(), d);
 }
 
 void ChunkRing::WakeFlushers() {

@@ -190,6 +190,9 @@ public:
     // record lands in an empty chunk, a Rotate, or WakeFlushers. Returns at
     // once if `stopping` is set. May return early.
     void WaitForRecords(const std::atomic<bool>& stopping) const;
+    // For a flusher between polls: sleeps up to `d`, less if a writer starts
+    // sleeping in WaitDurable on a chunk nobody has claimed.
+    void Nap(std::chrono::microseconds d) const;
     // Call after setting the flag passed to WaitForRecords.
     void WakeFlushers();
 
@@ -231,6 +234,9 @@ private:
     // Bumped by the first record of each chunk, so an idle flusher can sleep
     // without a per-append cost.
     alignas(64) WakeWord recordsWake;
+    // Bumped by the first WaitDurable sleeper on a still-open chunk: the
+    // one moment a napping flusher is on a commit's critical path.
+    alignas(64) mutable WakeWord napWake;
 
     alignas(64) std::atomic<LSN> durable{0};
     alignas(64) mutable std::atomic<uint32_t> sleepers{0}; // in WaitDurable

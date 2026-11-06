@@ -8,6 +8,7 @@
 #pragma once
 
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 
 #if defined(__linux__)
@@ -16,6 +17,9 @@
 #include <unistd.h>
 
 #include <climits>
+#include <ctime>
+#else
+#include <thread>
 #endif
 
 namespace magma::journal::detail {
@@ -43,6 +47,28 @@ public:
         sleepers.fetch_sub(1, std::memory_order_relaxed);
 #else
         word.wait(seen, std::memory_order_acquire);
+#endif
+    }
+
+    // Wait, for at most `timeout`.
+    void WaitFor(uint32_t seen, std::chrono::microseconds timeout) const {
+#if defined(__linux__)
+        const auto us = timeout.count();
+        const timespec ts{static_cast<time_t>(us / 1'000'000),
+                          static_cast<long>(us % 1'000'000) * 1000};
+        sleepers.fetch_add(1, std::memory_order_seq_cst);
+        syscall(SYS_futex,
+                static_cast<const void*>(&word),
+                FUTEX_WAIT_PRIVATE,
+                seen,
+                &ts,
+                nullptr,
+                0);
+        sleepers.fetch_sub(1, std::memory_order_relaxed);
+#else
+        if (word.load(std::memory_order_acquire) == seen) {
+            std::this_thread::sleep_for(timeout);
+        }
 #endif
     }
 

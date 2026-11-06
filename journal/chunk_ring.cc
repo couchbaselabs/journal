@@ -29,6 +29,14 @@ void bump(std::atomic<uint64_t>& max,
     }
 }
 
+// A small number fixed per thread, for striping.
+uint32_t ThreadIndex() {
+    static std::atomic<uint32_t> next{0};
+    static thread_local const uint32_t mine =
+            next.fetch_add(1, std::memory_order_relaxed);
+    return mine;
+}
+
 } // namespace
 
 struct alignas(HotLine) ChunkRing::Chunk {
@@ -47,9 +55,18 @@ struct alignas(HotLine) ChunkRing::Chunk {
     // drain, so a writer that pins late always sees the mismatch.
     alignas(HotLine) std::atomic<uint64_t> gen{0};
     // Bumped by every publish of this slot, success or failure. Waiters
-    // for an LSN in the chunk sleep on it, and each one counts itself in
-    // and out, so nothing read per append shares this line.
-    alignas(HotLine) WakeWord published;
+    // for an LSN in the chunk sleep on one, and each counts itself in and
+    // out, so nothing read per append shares these lines. Striped by thread:
+    // a chunk's waiters arrive together, and on one futex word they queue
+    // on one kernel hash-bucket lock.
+    struct alignas(HotLine) Published {
+        WakeWord word;
+    };
+    static constexpr uint32_t WakeStripes = 4;
+    Published published[WakeStripes];
+    const WakeWord& publishedFor(uint32_t thread) const {
+        return published[thread % WakeStripes].word;
+    }
 
     // Written only by the closer (or the constructor) before the chunk is
     // made active; read by writers and the flusher after that. A waiter
@@ -81,10 +98,7 @@ struct ChunkRing::Counters {
     AppendStripe appends[NumStripes];
 
     AppendStripe& stripe() {
-        static std::atomic<uint32_t> nextThread{0};
-        static thread_local const uint32_t mine =
-                nextThread.fetch_add(1, std::memory_order_relaxed) % NumStripes;
-        return appends[mine];
+        return appends[ThreadIndex() % NumStripes];
     }
 
     alignas(64) std::atomic<uint64_t> nForcedSeals{0};
@@ -469,8 +483,13 @@ void ChunkRing::Publish(Flush&& flush, const Status& writeStatus) {
     // a flusher that waited here for the ones ahead would hold its write
     // slot idle; instead the write that completes the head publishes the
     // whole written prefix.
+    // Waking sleepers is a syscall per chunk; done under the lock it would
+    // queue every other flusher's Publish behind it.
+    uint64_t first;
+    uint64_t last;
     {
         std::lock_guard<std::mutex> lk(publishMutex);
+        first = publishGen.load(std::memory_order_relaxed);
         mine.written = true;
         mine.writeStatus = writeStatus;
         mine.writtenAt = Clock::now();
@@ -494,13 +513,22 @@ void ChunkRing::Publish(Flush&& flush, const Status& writeStatus) {
                 durable.store(c.durableTo, std::memory_order_release);
             }
             c.writeStatus = Status::OK();
-            c.published.Bump();
             c.state.store(Free, std::memory_order_release);
-            c.state.notify_all();
             publishGen.store(g + 1, std::memory_order_release);
         }
+        last = publishGen.load(std::memory_order_relaxed);
     }
-    // After the drain: Drained() reads no in-flight write as all published.
+    // A slot may already serve a later generation: its waiters then see a
+    // spurious wake and re-check.
+    for (uint64_t g = first; g < last; ++g) {
+        Chunk& c = slot(g);
+        for (auto& p : c.published) {
+            p.word.Bump();
+        }
+        c.state.notify_all();
+    }
+    // After the drain and the wakes: Drained() reads no in-flight write as
+    // all published, and the ring may be destroyed once it does.
     inFlight.fetch_sub(1, std::memory_order_acq_rel);
 }
 
@@ -537,7 +565,8 @@ void ChunkRing::WaitDurable(LSN lsn) const {
             CpuRelax();
             continue;
         }
-        const uint32_t seq = c->published.Load();
+        const WakeWord& published = c->publishedFor(ThreadIndex());
+        const uint32_t seq = published.Load();
         if (durable.load(std::memory_order_acquire) >= lsn ||
             failed.load(std::memory_order_acquire)) {
             return;
@@ -553,7 +582,7 @@ void ChunkRing::WaitDurable(LSN lsn) const {
             !c->awaited.exchange(true, std::memory_order_acq_rel)) {
             napWake.Bump();
         }
-        c->published.Wait(seq);
+        published.Wait(seq);
     }
 }
 

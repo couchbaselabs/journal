@@ -59,9 +59,10 @@ bool parseSegmentName(const std::string& name, uint64_t& id) {
     if (name.size() != 20 || name.compare(16, 4, ".wal") != 0) {
         return false;
     }
+    const std::string hex = name.substr(0, 16);
     char* end = nullptr;
-    id = strtoull(name.substr(0, 16).c_str(), &end, 16);
-    return end && *end == '\0';
+    id = strtoull(hex.c_str(), &end, 16);
+    return end == hex.c_str() + hex.size();
 }
 
 std::string segmentPathIn(const std::string& dir, uint64_t id) {

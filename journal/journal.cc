@@ -151,17 +151,19 @@ struct Journal::Impl {
         }
     }
 
-    // Background flushers poll the same claim path as inline leaders. They
-    // stay hot: a spinning flusher starts the next write the instant a
-    // chunk has data, where waking a sleeping thread would land on the
-    // critical path of every commit. After ~100 ms without a write of their
-    // own they sleep until a record arrives, so an idle journal costs no CPU,
-    // and the wake costs an appender at most once per such idle period.
+    // Background flushers poll the same claim path as inline leaders. After
+    // a write they poll briefly, then nap: a commit with nothing in flight
+    // writes its own chunk inline, and one that sleeps behind a write wakes
+    // a napping flusher (ChunkRing::Nap), so the nap is off its critical
+    // path. Polling longer only races lone writers for their own chunks.
+    // After ~100 ms without a write of their own they sleep until a record
+    // arrives, so an idle journal costs no CPU, and the wake costs an
+    // appender at most once per such idle period.
     void flusherLoop() {
         const auto nap = std::clamp(config.MinFlushInterval,
                                     std::chrono::microseconds(10),
                                     std::chrono::microseconds(200));
-        constexpr uint32_t spins = 256;
+        constexpr uint32_t spins = 16;
         const uint32_t parkAfter =
                 spins + uint32_t(std::chrono::microseconds(100'000) / nap);
         uint32_t idle = 0;

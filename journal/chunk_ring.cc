@@ -49,10 +49,11 @@ struct alignas(HotLine) ChunkRing::Chunk {
     // opens the batch window and has woken the napping flushers. Reset by
     // rotate.
     mutable std::atomic<bool> awaited{false};
-    // Writers that currently hold a pointer to this chunk.
+    // Rotate() calls that hold a pointer to this chunk. Appends take none
+    // (see AppendWith).
     alignas(HotLine) std::atomic<uint64_t> pins{0};
     // Generation this slot serves. Stored before rotate waits for pins to
-    // drain, so a writer that pins late always sees the mismatch.
+    // drain, so a Rotate that pins late always sees the mismatch.
     alignas(HotLine) std::atomic<uint64_t> gen{0};
     // Bumped by every publish of this slot, success or failure. Waiters
     // for an LSN in the chunk sleep on one, and each counts itself in and
@@ -187,8 +188,8 @@ void ChunkRing::rotate(Chunk& closing, bool endSegment) {
         n.state.wait(st, std::memory_order_acquire);
         st = n.state.load(std::memory_order_acquire);
     }
-    // Invalidate the slot for stale writers before draining their pins:
-    // with both sides sequentially consistent, a writer either pins before
+    // Invalidate the slot for a stale Rotate before draining pins: with
+    // both sides sequentially consistent, a Rotate either pins before
     // this store and is waited for, or sees the new generation and leaves.
     n.gen.store(g + 1, std::memory_order_seq_cst);
     while (n.pins.load(std::memory_order_seq_cst) != 0) {
@@ -232,10 +233,12 @@ void ChunkRing::rotate(Chunk& closing, bool endSegment) {
     n.committed.store(0, std::memory_order_relaxed);
     n.activated = Clock::now();
     n.awaited.store(false, std::memory_order_relaxed);
-    n.tail.store(0, std::memory_order_release);
     n.state.store(Active, std::memory_order_release);
-
+    // Before the tail opens: a stale appender can reserve in g+1 as soon as
+    // it does, and if it closes g+1 its activeGen store must come after
+    // this one.
     activeGen.store(g + 1, std::memory_order_release);
+    n.tail.store(0, std::memory_order_release);
 
     closing.state.store(Sealed, std::memory_order_release);
     closing.state.notify_all();
@@ -271,22 +274,17 @@ Status ChunkRing::AppendWith(uint32_t streamId,
     }
     const uint64_t n = RecordSize(len);
     const uint64_t capacity = geometry.chunkSize;
+    // No pin and no generation check: a slot that is not active has its
+    // tail at or past capacity, so a stale reservation fails, and one that
+    // succeeds is a real reservation in whatever generation the slot now
+    // serves (rotate opens the tail last, with release). The slot cannot be
+    // recycled until our bytes are counted in `committed`.
     for (;;) {
         const uint64_t idx = activeGen.load(std::memory_order_acquire);
         Chunk& c = slot(idx);
-        c.pins.fetch_add(1, std::memory_order_seq_cst);
-        if (c.gen.load(std::memory_order_seq_cst) != idx) {
-            // Stale view of activeGen: this slot now serves a different
-            // generation. Drop the pin and re-read.
-            c.pins.fetch_sub(1, std::memory_order_release);
-            counters->nRotationSpins.fetch_add(1, std::memory_order_relaxed);
-            continue;
-        }
         const uint64_t pos = c.tail.fetch_add(n, std::memory_order_acq_rel);
 
         if (pos + n <= capacity) {
-            // We own [pos, pos+n). The chunk cannot be recycled until our
-            // bytes are counted in `committed`, so base is stable here.
             const LSN lsn = c.base.load(std::memory_order_relaxed) + pos;
             std::byte* dst = c.data + pos;
             const Status filled =
@@ -313,7 +311,6 @@ Status ChunkRing::AppendWith(uint32_t streamId,
                 c.end = capacity;
                 rotate(c);
             }
-            c.pins.fetch_sub(1, std::memory_order_release);
             return filled;
         }
 
@@ -322,10 +319,8 @@ Status ChunkRing::AppendWith(uint32_t streamId,
             // capacity to at or above it.
             c.end = pos;
             rotate(c);
-            c.pins.fetch_sub(1, std::memory_order_release);
         } else {
             // Someone else is closing; wait for the new generation.
-            c.pins.fetch_sub(1, std::memory_order_release);
             counters->nRotationSpins.fetch_add(1, std::memory_order_relaxed);
             for (int i = 0; i < 64; i++) {
                 if (activeGen.load(std::memory_order_acquire) != idx) {

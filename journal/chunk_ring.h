@@ -12,9 +12,11 @@
 //  - Exactly one thread closes generation g: the one whose fetch_add on the
 //    reservation cursor first crosses capacity (or a forced seal doing the
 //    same fetch_add). The closer alone rotates g+1 in.
-//  - A slot is never reused while any writer holds a pin on it, so a writer
-//    descheduled between loading the active index and reserving can only see
-//    a generation mismatch and retry, never write into a recycled chunk.
+//  - Only the active chunk's reservation cursor is below capacity. A writer
+//    descheduled between loading the active index and reserving either
+//    fails the reservation and retries, or reserves in whatever generation
+//    the slot then serves; either way it never writes into a chunk that is
+//    sealed, in flight or free.
 //  - A sealed chunk is claimed once (claim lock), written by one flusher,
 //    and published only after every earlier generation has published:
 //    Durable() advances in LSN order with no holes.

@@ -9,6 +9,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <climits>
 #include <cstdint>
 
 #if defined(__linux__)
@@ -16,7 +17,6 @@
 #include <sys/syscall.h>
 #include <unistd.h>
 
-#include <climits>
 #include <ctime>
 #else
 #include <thread>
@@ -73,21 +73,26 @@ public:
     }
 
     // Wakes every sleeper.
-    void Bump() {
+    // Wakes up to `count` sleepers; the rest stay asleep.
+    void Bump(int count = INT_MAX) {
 #if defined(__linux__)
         word.fetch_add(1, std::memory_order_seq_cst);
         if (sleepers.load(std::memory_order_seq_cst) != 0) {
             syscall(SYS_futex,
                     static_cast<void*>(&word),
                     FUTEX_WAKE_PRIVATE,
-                    INT_MAX,
+                    count,
                     nullptr,
                     nullptr,
                     0);
         }
 #else
         word.fetch_add(1, std::memory_order_release);
-        word.notify_all();
+        if (count == 1) {
+            word.notify_one();
+        } else {
+            word.notify_all();
+        }
 #endif
     }
 

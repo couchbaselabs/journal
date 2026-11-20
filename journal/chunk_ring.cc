@@ -516,7 +516,7 @@ void ChunkRing::Publish(Flush&& flush, const Status& writeStatus) {
         // a slot frees, or that chunk waits out the nap.
         if (slot(claimGen.load(std::memory_order_relaxed))
                     .awaited.load(std::memory_order_relaxed)) {
-            napWake.Bump();
+            napWake.Bump(static_cast<int>(last - first));
         }
         inFlight.fetch_sub(static_cast<uint32_t>(last - first),
                            std::memory_order_acq_rel);
@@ -562,12 +562,12 @@ void ChunkRing::WaitDurable(LSN lsn) const {
             return;
         }
         // The first sleeper on an open chunk opens its batch window and wakes
-        // napping flushers, else it may sit until the window or nap expires.
+        // a napping flusher, else it may sit until the window or nap expires.
         // Once per generation, so waiters don't all write one shared line.
         if (c->state.load(std::memory_order_acquire) == Active &&
             !c->awaited.load(std::memory_order_relaxed) &&
             !c->awaited.exchange(true, std::memory_order_acq_rel)) {
-            napWake.Bump();
+            napWake.Bump(1);
         }
         published.Wait(seq);
     }

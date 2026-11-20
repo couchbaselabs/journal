@@ -40,7 +40,7 @@
 #include <emmintrin.h>
 #endif
 
-namespace magma::journal::detail {
+namespace journal::detail {
 
 inline void CpuRelax() {
 #if defined(__x86_64__)
@@ -263,4 +263,4 @@ private:
     std::unique_ptr<Counters> counters;
 };
 
-} // namespace magma::journal::detail
+} // namespace journal::detail

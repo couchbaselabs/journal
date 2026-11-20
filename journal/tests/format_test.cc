@@ -10,9 +10,9 @@
 #include <random>
 #include <vector>
 
-using namespace magma;
-using namespace magma::journal;
-using namespace magma::journal::detail;
+using namespace journal;
+using namespace journal;
+using namespace journal::detail;
 
 TEST(Crc32cTest, StandardCheckValue) {
     EXPECT_EQ(0xe3069283u,

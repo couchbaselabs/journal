@@ -1,23 +1,18 @@
 // Copyright 2018 Couchbase, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
-// VENDORED from magma include/libmagma/slice.h. Removed: the folly::IOBuf
-// constructor and conversion, and the gsl-lite include. SubSlice is defined
-// inline here because magma defines it in a source file that is not vendored.
-
 #pragma once
 
-#include "magma_visibility.h"
 #include <algorithm>
 #include <cstring>
 #include <optional>
 #include <string>
 #include <string_view>
 
-namespace magma {
+namespace journal {
 
 // Slice points to bytes with a specified length
-class LIBMAGMA_API Slice {
+class Slice {
 public:
     Slice(std::string_view src) : data(src.data()), len(src.size()) {
     }
@@ -91,4 +86,4 @@ inline bool operator!=(Slice a, Slice b) {
     return !(a == b);
 }
 
-} // namespace magma
+} // namespace journal

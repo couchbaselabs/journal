@@ -28,7 +28,7 @@
 #include <cstdint>
 #include <memory>
 
-namespace magma::journal::detail {
+namespace journal::detail {
 
 // A cursor over the physical records in [from, bound), in LSN order. Read
 // only: it opens its own handles and never touches log state, so it is safe
@@ -141,4 +141,4 @@ private:
     std::unique_ptr<Impl> impl;
 };
 
-} // namespace magma::journal::detail
+} // namespace journal::detail

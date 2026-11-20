@@ -1,15 +1,10 @@
 // Copyright 2018 Couchbase, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
-// VENDORED from magma util/file/file_impl.h. BasicFile keeps only the File
-// methods that file.h keeps. Removed: the fiemap bypass, folly, Windows,
-// ReadOnlyFile, ASyncFileRemover, DefaultFileLinker, FSBlockSize and the
-// std::error_code overload of FileErrorStatus.
-
 #pragma once
 
-#include "include/libmagma/file.h"
-#include "include/libmagma/status.h"
+#include "util/file.h"
+#include "util/status.h"
 #include "util/macros.h"
 #include <cstring>
 #include <functional>
@@ -17,7 +12,7 @@
 
 typedef int file_handle_t;
 
-namespace magma {
+namespace journal {
 
 class BasicFile : public File {
 public:
@@ -53,7 +48,7 @@ private:
     Status fileError(std::string msg, int64_t offset = -1, ssize_t len = -1);
 
     bool opened{false};
-    MAGMA_DISALLOW_COPY_AND_ASSIGN(BasicFile);
+    JOURNAL_DISALLOW_COPY_AND_ASSIGN(BasicFile);
 };
 
 // Uses errno to determine the error code and error string.
@@ -79,4 +74,4 @@ Status DefaultFileRenamer(const std::string& oldFilePath,
 
 Status Exists(const std::string& path);
 
-} // namespace magma
+} // namespace journal

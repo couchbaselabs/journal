@@ -7,9 +7,9 @@
 #include <filesystem>
 #include <map>
 
-using namespace magma;
-using namespace magma::journal;
-using namespace magma::journal::detail::test;
+using namespace journal;
+using namespace journal;
+using namespace journal::detail::test;
 
 class ReadOnlyTest : public LogTest {
 protected:

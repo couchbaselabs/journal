@@ -10,14 +10,14 @@
 // Segment format version 2. Older segments are rejected with Invalid.
 #pragma once
 
-#include "include/libmagma/slice.h"
-#include "include/libmagma/status.h"
+#include "util/slice.h"
+#include "util/status.h"
 #include "journal/journal.h"
 
 #include <cstddef>
 #include <cstdint>
 
-namespace magma::journal::detail {
+namespace journal::detail {
 
 inline constexpr uint32_t SegmentHeaderSize = 4096;
 // Chunk write and O_DIRECT alignment, and the unit of inter-chunk padding.
@@ -220,4 +220,4 @@ Status CheckSegmentHeader(const SegmentHeader& header,
                           uint64_t segmentId,
                           const Geometry& expected);
 
-} // namespace magma::journal::detail
+} // namespace journal::detail

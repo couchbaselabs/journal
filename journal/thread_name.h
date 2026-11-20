@@ -12,7 +12,7 @@
 
 #include <string>
 
-namespace magma::journal::detail {
+namespace journal::detail {
 
 // Linux keeps the first 15 bytes.
 inline void SetThreadName(const std::string& name) {
@@ -23,4 +23,4 @@ inline void SetThreadName(const std::string& name) {
 #endif
 }
 
-} // namespace magma::journal::detail
+} // namespace journal::detail

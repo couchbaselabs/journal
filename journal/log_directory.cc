@@ -17,7 +17,7 @@
 #include <thread>
 #include <vector>
 
-namespace magma::journal::detail {
+namespace journal::detail {
 
 namespace {
 
@@ -1021,4 +1021,4 @@ void LogDirectory::AddStats(Stats& s) const {
     s.Start = Start();
 }
 
-} // namespace magma::journal::detail
+} // namespace journal::detail

@@ -3,17 +3,16 @@
 
 #pragma once
 
-#include "magma_visibility.h"
 #include <iostream>
 #include <memory>
 #include <sstream>
 #include <string>
 
-namespace magma {
+namespace journal {
 
 // Status implements error status.
 // The default value for the status is OK.
-class LIBMAGMA_API Status {
+class Status {
 public:
     enum Code : int {
         // No errors.
@@ -202,4 +201,4 @@ private:
 };
 
 std::ostream& operator<<(std::ostream& os, const Status& status);
-} // namespace magma
+} // namespace journal

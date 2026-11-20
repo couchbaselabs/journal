@@ -1,10 +1,10 @@
 // Copyright 2021 Couchbase, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
-#include "include/libmagma/status.h"
+#include "util/status.h"
 #include <memory>
 
-namespace magma {
+namespace journal {
 
 Status::Status(Code c, const std::string& error) {
     code = c;
@@ -98,4 +98,4 @@ std::string Status::String() const {
     return ss.str();
 }
 
-} // namespace magma
+} // namespace journal

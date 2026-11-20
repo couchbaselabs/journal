@@ -8,7 +8,7 @@
 #include <cstring>
 #include <thread>
 
-namespace magma::journal::detail {
+namespace journal::detail {
 
 namespace {
 
@@ -657,4 +657,4 @@ void ChunkRing::AddStats(Stats& s) const {
     s.Durable = Durable();
 }
 
-} // namespace magma::journal::detail
+} // namespace journal::detail

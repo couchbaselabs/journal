@@ -3,7 +3,7 @@
 
 #pragma once
 
-namespace magma {
+namespace journal {
 const int AlignBoundary = 4096;
 
 #define IS_ALIGNED(x, y) (x % y == 0)
@@ -19,19 +19,19 @@ const int AlignBoundary = 4096;
 #define ALIGN(x, y) (((x) + (y)-1) & (-(y)))
 
 // A macro to disallow the copy constructor and operator= functions
-#define MAGMA_DISALLOW_COPY_AND_ASSIGN(TypeName) \
+#define JOURNAL_DISALLOW_COPY_AND_ASSIGN(TypeName) \
     TypeName(const TypeName&) = delete;          \
     void operator=(const TypeName&) = delete
 
 // A macro to disallow the move constructor and operator= functions
-#define MAGMA_DISALLOW_MOVE_AND_ASSIGN(TypeName) \
+#define JOURNAL_DISALLOW_MOVE_AND_ASSIGN(TypeName) \
     TypeName(const TypeName&&) = delete;         \
     void operator=(const TypeName&&) = delete
 
 // A macro to disallow copy/move ctor/assignment
-#define MAGMA_DISALLOW_COPY_AND_MOVE(TypeName) \
-    MAGMA_DISALLOW_COPY_AND_ASSIGN(TypeName);  \
-    MAGMA_DISALLOW_MOVE_AND_ASSIGN(TypeName)
+#define JOURNAL_DISALLOW_COPY_AND_MOVE(TypeName) \
+    JOURNAL_DISALLOW_COPY_AND_ASSIGN(TypeName);  \
+    JOURNAL_DISALLOW_MOVE_AND_ASSIGN(TypeName)
 
-#define MAGMA_DISALLOW_ASSIGN(TypeName) void operator=(const TypeName&) = delete
-} // namespace magma
+#define JOURNAL_DISALLOW_ASSIGN(TypeName) void operator=(const TypeName&) = delete
+} // namespace journal

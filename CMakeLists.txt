@@ -26,8 +26,8 @@ FetchContent_MakeAvailable(googletest)
 include(GoogleTest)
 enable_testing()
 
-# The repository root is the include root, as in magma: sources include
-# "include/libmagma/status.h" and "journal/format.h" verbatim.
+# The repository root is the include root: sources include "util/status.h"
+# and "journal/format.h".
 # Couchbase platform's CRC-32C (three-lane hardware path) and the folly and
 # gsl headers it includes. Override WAL_CB_ROOT for a different checkout.
 set(WAL_CB_ROOT "$ENV{HOME}/cbdev" CACHE PATH "Couchbase source checkout")

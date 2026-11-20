@@ -1,21 +1,16 @@
 // Copyright 2018 Couchbase, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
-// VENDORED from magma util/file/test_file.h. Callbacks and injection ops
-// exist only for the File methods that file.h keeps. Removed: Destroy, Copy,
-// Mmap, Munmap, LastModificationTime, CachedSize, GetBlockSize, Lock,
-// TryLock, Unlock, FailMmap, FailTruncate and TestFileSystem::Link.
-
 #pragma once
 
 #include "file_impl.h"
-#include "include/libmagma/file.h"
-#include "include/libmagma/status.h"
+#include "util/file.h"
+#include "util/status.h"
 #include <functional>
 #include <memory>
 #include <mutex>
 
-namespace magma {
+namespace journal {
 
 class TestFileSystem : public FileSystem {
 public:
@@ -103,9 +98,9 @@ public:
 private:
     static std::shared_ptr<TestFileCallback> ops;
     std::unique_ptr<BasicFile> basicFile;
-    MAGMA_DISALLOW_COPY_AND_ASSIGN(TestFile);
+    JOURNAL_DISALLOW_COPY_AND_ASSIGN(TestFile);
 };
 
 std::unique_ptr<File> TestFileConstructor(const std::string& path);
 
-} // namespace magma
+} // namespace journal

@@ -1,15 +1,12 @@
 // Copyright 2018 Couchbase, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
-// VENDORED from magma util/file/test_file.cc. See test_file.h. CorruptWrite
-// builds its half-filled buffer with std::vector instead of util/buffer.h.
-
 #include "test_file.h"
 #include "util/file/directory.h"
 #include "util/file/file_impl.h"
 #include <vector>
 
-namespace magma {
+namespace journal {
 
 TestFileSystem::TestFileSystem() {
     MakeFile = TestFileConstructor;
@@ -177,4 +174,4 @@ Status ErrInjectionOps::TestTruncate(BasicFile* basicFile, size_t offset) {
     return basicFile->Truncate(offset);
 }
 
-} // namespace magma
+} // namespace journal

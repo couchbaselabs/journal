@@ -15,7 +15,7 @@
 #include <thread>
 #include <vector>
 
-namespace magma::journal {
+namespace journal {
 
 namespace detail {
 
@@ -674,4 +674,4 @@ Stats Journal::GetStats() const {
     return s;
 }
 
-} // namespace magma::journal
+} // namespace journal

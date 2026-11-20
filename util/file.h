@@ -1,23 +1,15 @@
 // Copyright 2018 Couchbase, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
-// VENDORED from magma include/libmagma/file.h. Removed (unused by the log):
-// FileLinker, File::AccessPattern, LastModificationTime, Destroy, Copy, Mmap,
-// Munmap, SetAccessPattern, ReadAhead, CachedSize, GetBlockSize, GetDebugInfo,
-// Lock, TryLock, Unlock, SetDirectIOAlignment, FileSystem::Link,
-// FileSystem::DirectIOAlignment and FileSystem::IsUninitialized. OpenFlags is
-// kept in full so the bit values stay identical.
-
 #pragma once
 
-#include "magma_visibility.h"
 #include <ctime>
 #include <functional>
 #include <limits>
 #include <memory>
 #include <string>
 
-namespace magma {
+namespace journal {
 
 class Status;
 
@@ -35,7 +27,7 @@ using FileRenamer = std::function<Status(const std::string& oldFilePath,
                                          const std::string& newFilePath)>;
 
 // Abstract class defining file interface
-class LIBMAGMA_API File {
+class File {
 public:
     enum OpenFlags : int {
         ReadOnly = (1 << 0),
@@ -87,7 +79,7 @@ public:
 };
 
 // Abstract class defining directory interface
-class LIBMAGMA_API Directory {
+class Directory {
 public:
     enum OpenMode {
         // Create directory including parent directories if they do not exist
@@ -109,7 +101,7 @@ using FileConstructor =
         std::function<std::unique_ptr<File>(const std::string& path)>;
 
 // Struct defining filesystem
-struct LIBMAGMA_API FileSystem {
+struct FileSystem {
     FileConstructor MakeFile{nullptr};
     DirectoryConstructor MakeDirectory{nullptr};
 
@@ -123,10 +115,10 @@ struct LIBMAGMA_API FileSystem {
     FileRenamer Rename{nullptr};
 };
 
-// DefaultFileSystem implements basic IO functionality used by magma
-class LIBMAGMA_API DefaultFileSystem : public FileSystem {
+// DefaultFileSystem implements basic IO functionality
+class DefaultFileSystem : public FileSystem {
 public:
     DefaultFileSystem();
 };
 
-} // namespace magma
+} // namespace journal

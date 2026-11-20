@@ -20,7 +20,7 @@
 #include <thread>
 #include <vector>
 
-namespace magma::journal::detail::test {
+namespace journal::detail::test {
 
 class LogTest : public ::testing::Test {
 protected:
@@ -135,4 +135,4 @@ protected:
     std::shared_ptr<TestFileCallback> ops;
 };
 
-} // namespace magma::journal::detail::test
+} // namespace journal::detail::test

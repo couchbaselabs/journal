@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // journal_bench: N writer threads over M streams, each appending a
-// payload and waiting for durability, as magma's SharedWAL does per
-// WriteDocs. Reports throughput, syncs per second and commit latency
+// payload and waiting for durability, as a WAL does per commit.
+// Reports throughput, syncs per second and commit latency
 // percentiles, plus the flush-path breakdown from GetStats.
 #include "journal/journal.h"
 #include "journal/thread_name.h"
@@ -21,8 +21,8 @@
 #include <thread>
 #include <vector>
 
-using namespace magma;
-using namespace magma::journal;
+using namespace journal;
+using namespace journal;
 using Clock = std::chrono::steady_clock;
 
 namespace {

@@ -25,7 +25,7 @@
 #include <thread>
 #endif
 
-namespace magma::journal::detail {
+namespace journal::detail {
 
 class WakeWord {
 public:
@@ -103,4 +103,4 @@ private:
 
 static_assert(sizeof(std::atomic<uint32_t>) == 4);
 
-} // namespace magma::journal::detail
+} // namespace journal::detail

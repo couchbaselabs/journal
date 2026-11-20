@@ -1,11 +1,6 @@
 // Copyright 2018 Couchbase, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
-// VENDORED from magma util/file/file_impl_linux.cc. Removed: the fiemap
-// bypass, the coroutine/AIO read path, Mmap, Munmap, CachedSize, ReadAhead,
-// SetAccessPattern, GetBlockSize, LastModificationTime and flock. The
-// cb_strerror() call in Preallocate is replaced by strerror(errno).
-
 #ifndef WIN32
 #include "file_impl.h"
 
@@ -16,7 +11,7 @@
 #include <unistd.h>
 #include <sstream>
 
-namespace magma {
+namespace journal {
 
 BasicFile::BasicFile(const std::string& path) : path(path) {
     fd = -1;
@@ -107,7 +102,7 @@ Status BasicFile::Read(int64_t offset, size_t len, char* dst, size_t* n) {
         }
     }
     return Status::OK();
-} // namespace magma
+} // namespace journal
 
 Status BasicFile::Write(int64_t offset, const char* src, size_t len) {
     ssize_t nwrite = len;
@@ -226,5 +221,5 @@ Status BasicFile::Preallocate(size_t size, bool keepSize) {
 #endif
 }
 
-} // namespace magma
+} // namespace journal
 #endif // #ifndef WIN32

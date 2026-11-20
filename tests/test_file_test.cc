@@ -9,7 +9,7 @@
 #include <filesystem>
 #include <string>
 
-using namespace magma;
+using namespace journal;
 
 class TestFileTest : public ::testing::Test {
 protected:

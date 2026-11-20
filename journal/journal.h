@@ -7,16 +7,15 @@
 // every stream land in one ring of in-memory chunks with a single atomic
 // reservation, and one device write makes every append in that chunk durable
 // (group commit). Durability is published strictly in LSN order, so Durable()
-// >= x means every byte below x is on disk. Magma's shared WAL is built on it,
-// one stream per instance.
+// >= x means every byte below x is on disk.
 //
 // This is the only header callers include. Everything under journal/
 // other than this file is internal.
 #pragma once
 
-#include "include/libmagma/file.h"
-#include "include/libmagma/slice.h"
-#include "include/libmagma/status.h"
+#include "util/file.h"
+#include "util/slice.h"
+#include "util/status.h"
 
 #include <chrono>
 #include <cstdint>
@@ -24,7 +23,7 @@
 #include <memory>
 #include <string>
 
-namespace magma::journal {
+namespace journal {
 
 // Byte position in the log's single address space. Monotonic across
 // restarts. The difference of two LSNs is a byte count (including up to
@@ -46,7 +45,7 @@ struct Config {
     // Directory holding the segment files. Created if missing.
     std::string Path;
     // Injection point for file IO. Tests pass TestFileSystem to fail or
-    // corrupt writes; magma passes its own (stats / rate-limit wrappers).
+    // corrupt writes; a host can pass its own (stats, rate limits).
     FileSystem FS = DefaultFileSystem();
 
     // Fixed for the life of a log directory: Open rejects a value that
@@ -352,4 +351,4 @@ private:
     std::unique_ptr<Impl> impl;
 };
 
-} // namespace magma::journal
+} // namespace journal

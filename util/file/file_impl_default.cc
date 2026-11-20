@@ -1,11 +1,6 @@
 // Copyright 2020 Couchbase, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
-// VENDORED from magma util/file/file_impl_default.cc. Removed: ReadOnlyFile,
-// ASyncFileRemover, DefaultFileLinker, Destroy, Copy, GetDebugInfo, the
-// std::error_code overload of FileErrorStatus and the Windows error codes.
-// cb::io and fmt calls are replaced by std::filesystem and std::stringstream.
-
 #include "file_impl.h"
 #include <sys/stat.h>
 #include <chrono>
@@ -13,7 +8,7 @@
 #include <filesystem>
 #include <thread>
 
-namespace magma {
+namespace journal {
 
 using namespace std::chrono_literals;
 
@@ -197,4 +192,4 @@ Status FileErrorStatus(const std::string& path,
     return fileErrorStatus(path, msg, offset, len, errno, strerror(errno));
 }
 
-} // namespace magma
+} // namespace journal

@@ -8,7 +8,7 @@
 #include <algorithm>
 #include <cstring>
 
-namespace magma::journal::detail {
+namespace journal::detail {
 
 namespace {
 
@@ -223,4 +223,4 @@ Status CheckSegmentHeader(const SegmentHeader& header,
     return Status::OK();
 }
 
-} // namespace magma::journal::detail
+} // namespace journal::detail

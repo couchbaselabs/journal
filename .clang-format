@@ -1,5 +1,5 @@
 ---
-# Couchbase house style, as used by magma and kv_engine.
+# Couchbase house style.
 BasedOnStyle: WebKit
 AlignAfterOpenBracket: Align
 AlignOperands: true

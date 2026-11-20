@@ -1,11 +1,11 @@
 // Copyright 2026 Couchbase, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
-#include "include/libmagma/status.h"
+#include "util/status.h"
 
 #include <gtest/gtest.h>
 
-using namespace magma;
+using namespace journal;
 
 TEST(StatusTest, DefaultIsOk) {
     Status s;

@@ -9,10 +9,10 @@
 #include <set>
 #include <thread>
 
-using namespace magma;
-using namespace magma::journal;
-using namespace magma::journal::detail;
-using namespace magma::journal::detail::test;
+using namespace journal;
+using namespace journal;
+using namespace journal::detail;
+using namespace journal::detail::test;
 using namespace std::chrono_literals;
 
 class JournalTest : public LogTest {

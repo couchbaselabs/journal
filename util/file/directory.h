@@ -1,19 +1,14 @@
 // Copyright 2020 Couchbase, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
-// VENDORED from magma util/file/directory.h. The directory handle is a plain
-// File instead of a ManagedFile from the fd-LRU cache, which is not vendored.
-// GetFilePathFn is magma's typedef from util/file_manager.h. ReadOnlyDirectory
-// is removed.
-
 #pragma once
 
-#include "include/libmagma/file.h"
-#include "include/libmagma/status.h"
+#include "util/file.h"
+#include "util/status.h"
 #include <functional>
 #include <memory>
 
-namespace magma {
+namespace journal {
 
 using GetFilePathFn = std::function<std::string()>;
 
@@ -38,4 +33,4 @@ private:
 
 std::unique_ptr<Directory> DefaultDirectoryConstructor(const std::string& path);
 
-} // namespace magma
+} // namespace journal

@@ -1,8 +1,8 @@
 // Copyright 2026 Couchbase, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
-#include "include/libmagma/file.h"
-#include "include/libmagma/status.h"
+#include "util/file.h"
+#include "util/status.h"
 #include "util/file/file_impl.h"
 
 #include <gtest/gtest.h>
@@ -12,7 +12,7 @@
 #include <filesystem>
 #include <string>
 
-using namespace magma;
+using namespace journal;
 
 class FileTest : public ::testing::Test {
 protected:

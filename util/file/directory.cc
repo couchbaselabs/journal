@@ -1,12 +1,10 @@
 // Copyright 2020 Couchbase, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
-// VENDORED from magma util/file/directory.cc. See directory.h.
-
 #include "directory.h"
 #include "file_impl.h"
 
-namespace magma {
+namespace journal {
 
 Status BasicDirectory::Open(Directory::OpenMode mode) {
     if (mode == Directory::OpenMode::ReadWrite) {
@@ -42,4 +40,4 @@ std::unique_ptr<Directory> DefaultDirectoryConstructor(
     return dir;
 }
 
-} // namespace magma
+} // namespace journal

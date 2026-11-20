@@ -31,14 +31,6 @@ TEST(StatusTest, MessageOnlyIsInternal) {
     EXPECT_EQ("InternalError: boom", s.String());
 }
 
-TEST(StatusTest, OkDocNotFoundCountsAsOk) {
-    Status s(Status::OkDocNotFound, "ignored");
-    EXPECT_TRUE(s.IsOK());
-    EXPECT_TRUE(s.IsOkDocNotFound());
-    EXPECT_FALSE(s.IsOkDocFound());
-    EXPECT_EQ("", s.Message());
-}
-
 TEST(StatusTest, ChainingPrefixesTheMessage) {
     Status inner(Status::DiskFull, "ENOSPC");
     Status outer(inner, "writing segment 7");
@@ -66,7 +58,6 @@ TEST(StatusTest, CopyAndMoveKeepCodeAndMessage) {
 TEST(StatusTest, EveryCodeHasAPrefix) {
     const Status::Code codes[] = {Status::Internal,
                                   Status::Invalid,
-                                  Status::InvalidKVStore,
                                   Status::Corruption,
                                   Status::NotFound,
                                   Status::IOError,
@@ -74,10 +65,7 @@ TEST(StatusTest, EveryCodeHasAPrefix) {
                                   Status::TransientIO,
                                   Status::DiskFull,
                                   Status::Cancelled,
-                                  Status::RetryLater,
-                                  Status::CheckpointNotFound,
-                                  Status::NoAccess,
-                                  Status::EncryptionKeyNotFound};
+                                  Status::NoAccess};
     for (auto code : codes) {
         Status s(code, "m");
         EXPECT_FALSE(s);

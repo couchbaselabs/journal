@@ -17,17 +17,11 @@ public:
         // No errors.
         Ok,
 
-        // Ok, but the looked-up item does not exist.
-        OkDocNotFound,
-
         // An internal invariant was violated. Not recoverable.
         Internal,
 
         // The operation or an argument is invalid or unsupported.
         Invalid,
-
-        // A subcode of Invalid: the named instance does not exist.
-        InvalidKVStore,
 
         // On-disk state is not what was expected, e.g. a checksum mismatch.
         Corruption,
@@ -50,17 +44,8 @@ public:
         // The operation was cancelled and may be retried.
         Cancelled,
 
-        // The operation cannot proceed now; retry later.
-        RetryLater,
-
-        // A checkpoint was not found on disk.
-        CheckpointNotFound,
-
         // The file's permissions do not allow the syscall.
         NoAccess,
-
-        // A required encryption key was not found.
-        EncryptionKeyNotFound,
     };
 
     Status();
@@ -118,17 +103,7 @@ public:
         return IsOK();
     }
 
-    // True for Ok and its subcodes.
     bool IsOK() const {
-        return code == Ok || code == OkDocNotFound;
-    }
-
-    bool IsOkDocNotFound() const {
-        return code == OkDocNotFound;
-    }
-
-    // True for Ok only, excluding the not-found subcode.
-    bool IsOkDocFound() const {
         return code == Ok;
     }
 

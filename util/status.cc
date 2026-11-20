@@ -19,7 +19,6 @@ Status::Status(const std::string& error) {
     s = std::make_unique<state>(state{error});
 }
 
-
 Status::Status(const Status& status, const std::string& message) {
     code = status.code;
     if (status.s != nullptr) {
@@ -44,9 +43,6 @@ std::string Status::String() const {
     case Code::Ok:
         ss << "OK";
         break;
-    case Code::OkDocNotFound:
-        ss << "OkDocNotFound";
-        break;
     case Code::TransientIO:
         ss << "TransientIO: ";
         break;
@@ -58,9 +54,6 @@ std::string Status::String() const {
         break;
     case Code::Invalid:
         ss << "Invalid: ";
-        break;
-    case Code::InvalidKVStore:
-        ss << "InvalidKVStore: ";
         break;
     case Code::Corruption:
         ss << "Corruption: ";
@@ -74,20 +67,11 @@ std::string Status::String() const {
     case Code::ReadOnly:
         ss << "ReadOnly: ";
         break;
-    case Code::CheckpointNotFound:
-        ss << "CheckpointNotFound: ";
-        break;
-    case Code::EncryptionKeyNotFound:
-        ss << "EncryptionKeyNotFound: ";
-        break;
     case Code::Cancelled:
         ss << "Cancelled: ";
         break;
     case Code::NoAccess:
         ss << "NoAccess: ";
-        break;
-    case Code::RetryLater:
-        ss << "RetryLater: ";
         break;
     };
 

@@ -1,26 +1,27 @@
 # Copyright 2026 Couchbase, Inc.
 # SPDX-License-Identifier: Apache-2.0
 """Writes docs/throughput.svg and docs/latency.svg from the 1 KiB sweep and
-the fio device limits in BENCHMARKS.md.
+the fio device limit in BENCHMARKS.md (16 flushers, 32 chunks).
 Run from the repository root: python3 tools/bench_charts.py"""
 
 import math
 
 THREADS = [1, 2, 4, 8, 16, 32, 64, 128]
-DURABLE_APS = [72e3, 81e3, 152e3, 264e3, 436e3, 685e3, 887e3, 797e3]
-BATCH10_APS = [491e3, 634e3, 1006e3, 1432e3, 2017e3, 2889e3, 2095e3, 2424e3]
-ASYNC_GBS = [3.55, 1.74, 3.25, 5.13, 7.97, 8.31, 8.33, 8.04]  # bytes written
+DURABLE_APS = [73e3, 73e3, 142e3, 267e3, 480e3, 798e3, 1249e3, 1744e3]
+BATCH10_APS = [486e3, 582e3, 974e3, 1468e3, 2177e3, 2901e3, 3576e3, 4423e3]
+DURABLE_GBS = [0.30, 0.29, 0.33, 0.52, 0.84, 1.26, 1.77, 2.24]  # bytes written, one record per commit
+BATCH10_GBS = [0.60, 0.72, 1.18, 1.66, 2.45, 3.25, 3.93, 4.77]  # bytes written, ten records per commit
+ASYNC_GBS = [3.33, 3.42, 3.20, 4.99, 7.15, 7.88, 7.69, 7.84]  # bytes written, appends never wait
 LATENCY_US = {  # durable commit latency, one record per commit
-    "p50": [12, 23, 23, 28, 34, 42, 65, 172],
-    "p99": [25, 38, 41, 47, 68, 87, 147, 237],
-    "p99.9": [33, 48, 51, 62, 88, 115, 190, 334],
+    "p50": [12, 25, 27, 28, 31, 37, 48, 67],
+    "p99": [25, 65, 44, 48, 63, 80, 110, 169],
+    "p99.9": [65, 90, 88, 93, 110, 121, 143, 236],
 }
 BATCH10_LATENCY_US = {  # durable commit latency, ten records per commit
-    "p50": [19, 30, 38, 54, 77, 107, 269, 484],
-    "p99": [28, 48, 60, 89, 126, 181, 572, 1044],
-    "p99.9": [44, 63, 81, 113, 166, 236, 659, 1154],
+    "p50": [19, 32, 39, 52, 70, 109, 180, 275],
+    "p99": [32, 73, 70, 107, 134, 177, 292, 547],
+    "p99.9": [92, 101, 112, 152, 177, 227, 365, 706],
 }
-FIO_DSYNC_4K_IOPS = 155e3  # 4 KiB O_DSYNC writes, 64 jobs
 FIO_DSYNC_1M_GBS = 8.31  # 1 MiB O_DSYNC writes, 16 jobs
 
 STYLE = """<style>
@@ -45,6 +46,8 @@ def nice_max(v):
 
 def fmt(v, unit):
     if unit == "count":
+        if v == 0:
+            return "0"
         if v >= 1e6:
             return f"{v / 1e6:g}M"
         return f"{v / 1e3:g}k"
@@ -70,8 +73,8 @@ def panel(x0, y0, w, h, title, subtitle, series, unit, refs=()):
     def y(v):
         return y0 + h - h * v / top
 
-    for k in range(5):
-        v = top * k / 4
+    for k in range(6):  # five intervals: round steps for every nice_max
+        v = top * k / 5
         out.append(f'<line class="grid" x1="{x0}" x2="{x0 + w}" y1="{y(v):.1f}" y2="{y(v):.1f}" stroke-width="1"/>')
         out.append(f'<text class="mu" x="{x0 - 8}" y="{y(v) + 4:.1f}" font-size="11" text-anchor="end">{fmt(v, unit)}</text>')
     out.append(f'<line class="axis" x1="{x0}" x2="{x0 + w}" y1="{y0 + h}" y2="{y0 + h}" stroke-width="1"/>')
@@ -115,15 +118,21 @@ def svg(w, h, body, label):
 
 
 def main():
-    durable = [("batch 10", BATCH10_APS, "s2", "square"), ("batch 1", DURABLE_APS, "s1", "circle")]
+    b1 = ("batch 1", "s1", "circle")
+    b10 = ("batch 10", "s2", "square")
+    asy = ("async", "s3", "diamond")
+
+    def ser(spec, vals):
+        return (spec[0], vals, spec[1], spec[2])
+
     body = panel(70, 100, 330, 210, "Durable appends per second", "1 KiB records, each commit waits for durability",
-                 durable, "count", [(FIO_DSYNC_4K_IOPS, "device limit: 4 KiB O_DSYNC writes/s (fio)")])
-    body += legend(330, 30, durable[::-1])
-    asyn = [("async", ASYNC_GBS, "s1", "circle")]
-    body += panel(560, 100, 330, 210, "Async write bandwidth (GB/s)", "1 KiB records, appends never wait",
-                  asyn, "", [(FIO_DSYNC_1M_GBS, "device limit: 1 MiB O_DSYNC writes (fio)")])
+                 [ser(b10, BATCH10_APS), ser(b1, DURABLE_APS)], "count")
+    body += panel(560, 100, 330, 210, "Bytes written per second (GB/s)", "the same runs, and async appends",
+                  [ser(asy, ASYNC_GBS), ser(b10, BATCH10_GBS), ser(b1, DURABLE_GBS)], "",
+                  [(FIO_DSYNC_1M_GBS, "device limit: 8.3 GB/s of O_DSYNC writes (fio)")])
+    body += legend(640, 30, [ser(b1, []), ser(b10, []), ser(asy, [])])
     open("docs/throughput.svg", "w").write(
-        svg(980, 380, body, "Durable appends per second at batch 1 and 10, and async write bandwidth, by writer threads"))
+        svg(980, 380, body, "Durable appends per second, and bytes written per second against the device limit, by writer threads"))
 
     def pct(lat):
         return [("p50", lat["p50"], "s1", "circle"), ("p99", lat["p99"], "s2", "square"),

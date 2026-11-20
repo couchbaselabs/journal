@@ -36,12 +36,13 @@ struct Args {
     int warmupSeconds = 15;
     bool syncOnCommit = true;
     int batch = 1; // appends per commit
-    uint64_t segmentMB = 1024;
-    uint32_t chunkKB = 8192;
-    uint32_t numChunks = 12;
-    uint32_t flushers = 2;
-    uint64_t flushUs = 200;
-    uint32_t minFlushKB = 64;
+    // The journal's own defaults, so a run without flags measures them.
+    uint64_t segmentMB = Config{}.SegmentSize >> 20;
+    uint32_t chunkKB = Config{}.ChunkSize >> 10;
+    uint32_t numChunks = Config{}.NumChunks;
+    uint32_t flushers = Config{}.NumFlushers;
+    uint64_t flushUs = uint64_t(Config{}.MinFlushInterval.count());
+    uint32_t minFlushKB = Config{}.MinFlushBytes >> 10;
 #if defined(__linux__)
     bool directIO = true;
 #else

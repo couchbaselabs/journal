@@ -1,16 +1,21 @@
 # Journal
 
-Journal is a durable write-ahead log for SSDs, built for many concurrent
-writers. Each writer appends to its own stream, and all streams share one log
-on one device. Each writer waits only for its own records to become durable,
-while the device sees a few large, aligned writes instead of one small sync
-per commit.
+A high-performance write-ahead log for NVMe SSDs, with concurrent writers
+and group commit.
 
-On three NVMe drives, Journal sustains 737k durable 1 KiB commits per second
-with a p99.9 latency under 0.3 ms. Without waiting for durability, it accepts
-5.8M appends per second. With 64 KiB records, it writes 3.6 GB/s durably.
+Many threads append at the same time, each to its own stream, and all streams
+share one log on one device. Records from all writers collect in an in-memory
+chunk, and group commit makes the whole chunk durable with one device write.
+Each writer waits only for its own records, and the device sees a few large,
+aligned writes instead of one small sync per commit.
 
-![Durable commits per second and async appends per second by writer threads](docs/throughput.svg)
+On three NVMe drives that sustain 155k synced 4 KiB writes per second, Journal
+makes 887k 1 KiB commits per second durable, with a p99.9 latency under
+0.2 ms. With ten records per commit, it makes 2.9M records per second durable.
+When appends do not wait, it writes 8.3 GB/s, the drives' full synced write
+bandwidth.
+
+![Durable appends per second at one and ten records per commit, and async write bandwidth, by writer threads](docs/throughput.svg)
 
 ![Durable commit latency at p50, p99 and p99.9 by writer threads](docs/latency.svg)
 
@@ -105,8 +110,8 @@ ctest --test-dir build -j16
 ## Run the benchmark
 
 `journal_bench` measures one configuration. By default, every append waits
-until it is durable. To measure appends that do not wait, add
-`--no-sync-on-commit`.
+until it is durable. To append several records per commit, add `--batch N`.
+To measure appends that do not wait, add `--no-sync-on-commit`.
 
 ```sh
 build/journal_bench --path /data/jb --threads 32 --streams 32 --size 1024 \
@@ -120,21 +125,38 @@ MB/s, latency percentiles, and CPU time per append.
 
 ## Performance
 
-The charts and the table come from `journal_bench` on one host: 80 cores,
-Ubuntu 24.04, gcc 13, a Release build, and md RAID0 over three NVMe drives
-with xfs. Each run used 1 KiB records, 32 streams, 8 MiB chunks, and 2
-flushers, with direct IO and `O_DSYNC`.
+These results come from `journal_bench` on one host: 80 cores, Ubuntu 24.04,
+gcc 13, a Release build, and md RAID0 over three Dell P4610 NVMe drives with
+xfs. Each run used 1 KiB records, 32 streams, 8 MiB chunks, and 2 flushers,
+with direct IO and `O_DSYNC`.
 
-| Threads | Durable appends/s | Durable p50 (µs) | Durable p99.9 (µs) | Async appends/s |
+### Compared with the device
+
+`fio` measured the drives on the same file system.
+
+| Workload | Device (fio) | Journal |
+|---|---|---|
+| Small durable writes | 155k synced 4 KiB writes/s, p50 395 µs | 887k durable 1 KiB commits/s, p50 65 µs |
+| Write bandwidth | 8.31 GB/s with 1 MiB synced writes | 8.33 GB/s with async 1 KiB appends |
+
+A log that synced each commit separately would stop near the device's 155k
+synced writes per second. Group commit lets the journal go 5.7 times past
+that, because one chunk write carries many commits. At 64 writers, 887k
+commits per second need only 32k device writes per second.
+
+### Throughput and latency by threads
+
+| Threads | Durable commits/s | p50 / p99.9 (µs) | Durable appends/s, 10 per commit | Async appends/s |
 |---|---|---|---|---|
-| 1 | 64k | 13 | 110 | 2.97M |
-| 8 | 264k | 27 | 100 | 2.92M |
-| 32 | 576k | 52 | 171 | 4.14M |
-| 64 | 692k | 89 | 167 | 5.77M |
-| 128 | 737k | 169 | 291 | 4.99M |
+| 1 | 72k | 12 / 33 | 491k | 3.36M |
+| 8 | 264k | 28 / 62 | 1.43M | 4.85M |
+| 32 | 685k | 42 / 115 | 2.89M | 7.87M |
+| 64 | 887k | 65 / 190 | 2.10M | 7.89M |
+| 128 | 797k | 172 / 334 | 2.42M | 7.61M |
 
-[`BENCHMARKS.md`](BENCHMARKS.md) has every thread count, other record sizes,
-and the reason async throughput drops above 64 threads.
+[`BENCHMARKS.md`](BENCHMARKS.md) has every thread count, the commit latency
+with ten records per commit, the device writes per second, and the `fio`
+commands.
 
 ## License
 

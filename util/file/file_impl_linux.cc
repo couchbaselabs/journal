@@ -24,7 +24,6 @@ Status BasicFile::Open(const int openFlags) {
 
     int flags = 0;
 #if defined(__linux__)
-    // Always open with access time disabled
     flags |= O_NOATIME;
 #endif
 
@@ -83,9 +82,8 @@ Status BasicFile::Read(int64_t offset, size_t len, char* dst, size_t* n) {
                 dst += ret;
                 readOff += ret;
                 nread -= ret;
-            } else if (ret == 0) { // End of the file
-                // If return length arg is not provided, the call specifically
-                // requested for reading full len.
+            } else if (ret == 0) {
+                // Without n the caller asked for exactly len bytes.
                 if (n == nullptr) {
                     return fileError("EOF", offset, len);
                 }

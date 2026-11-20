@@ -12,12 +12,8 @@ namespace journal {
 
 using GetFilePathFn = std::function<std::string()>;
 
-// Wrapper file class for directories to allow for fsync on the same.
-//
-// In Linux, to make a new file durable fsyncing both the file and its parent
-// directory is required. This wrapper abstracts the directory fsync. Since
-// there is no such requirement on Windows, implemented methods are no-op for
-// it.
+// A directory opened as a file so it can be fsynced, which makes new entries
+// durable on Linux. No-op on Windows.
 class BasicDirectory : public Directory {
 public:
     BasicDirectory(FileConstructor mkFile, GetFilePathFn getFilePath) {

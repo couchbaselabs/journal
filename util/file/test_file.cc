@@ -91,11 +91,7 @@ Status TestFile::Truncate(size_t offset) {
 }
 
 void TestFile::SetCallback(std::shared_ptr<TestFileCallback> operation) {
-    // Changing callback is not thread safe.
-    // But this doesn't affect our tests because of how ctest runs tests:
-    // * while different test suites are run in parallel, they run as different
-    // processes.
-    // * tests within a test suite are not run in parallel.
+    // Not thread safe; tests in one suite never run concurrently.
     ops = operation;
 }
 

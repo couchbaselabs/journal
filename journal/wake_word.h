@@ -3,11 +3,8 @@
 
 // WakeWord: a counter threads sleep on until it changes. Internal.
 //
-// On Linux it is a bare futex. std::atomic::wait spins through sched_yield
-// before it sleeps and routes every notify through a table of waiter counts
-// shared by all addresses; here a sleeper goes straight to the kernel and a
-// Bump with nobody sleeping costs one load. Elsewhere it is std::atomic
-// wait/notify.
+// A bare futex on Linux: sleepers go straight to the kernel and a Bump with
+// no sleepers costs one load. Elsewhere std::atomic wait/notify.
 #pragma once
 
 #include <atomic>
@@ -75,7 +72,7 @@ public:
 #endif
     }
 
-    // Advances the word and wakes every sleeper.
+    // Wakes every sleeper.
     void Bump() {
 #if defined(__linux__)
         word.fetch_add(1, std::memory_order_seq_cst);

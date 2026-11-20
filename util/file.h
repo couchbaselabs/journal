@@ -13,12 +13,7 @@ namespace journal {
 
 class Status;
 
-/**
- * @param path to the file to be removed.
- * @param blocking whether to wait for the removal or do it asynchronously.
- * @param callback to be invoked after the file is attempted to be removed.
- * Status of the remove attempt is passed as the argument.
- */
+// Removes path, waiting if blocking, and passes the result to callback.
 using FileRemover = std::function<Status(const std::string& path,
                                          bool blocking,
                                          std::function<void(Status)> callback)>;
@@ -26,7 +21,6 @@ using FileRemover = std::function<Status(const std::string& path,
 using FileRenamer = std::function<Status(const std::string& oldFilePath,
                                          const std::string& newFilePath)>;
 
-// Abstract class defining file interface
 class File {
 public:
     enum OpenFlags : int {
@@ -47,8 +41,7 @@ public:
     virtual Status Open(int openFlags = OpenFlags::ReadWrite |
                                         OpenFlags::Create) = 0;
 
-    // Size returns the size of the file on disk.
-    // This function can be invoked on an unopened File.
+    // Valid on an unopened File.
     virtual Status Size(size_t*) = 0;
 
     virtual Status Read(int64_t offset,
@@ -62,29 +55,23 @@ public:
 
     virtual Status Close() = 0;
 
-    // Preallocate is a wrapper for linux fallocate(). It is unsupported
-    // on Windows or OSX platforms and always returns Status::Code::Invalid.
-    // The purpose is to reduce file system activity by pre-allocating
-    // filesystem extents. When keepSize=true, file size won't be updated,
-    // otherwise it will.
+    // fallocate() on Linux; returns Invalid elsewhere. keepSize leaves the
+    // file size unchanged.
     virtual Status Preallocate(size_t size, bool keepSize = true) = 0;
 
-    // Truncate the tail of a file.
     virtual Status Truncate(size_t size) = 0;
 
-    // Return file path
     virtual std::string GetPath() const = 0;
 
     virtual ~File() = default;
 };
 
-// Abstract class defining directory interface
 class Directory {
 public:
     enum OpenMode {
-        // Create directory including parent directories if they do not exist
+        // Creates the directory and any missing parents.
         ReadWrite,
-        // Open directory only if it already exists
+        // Fails if the directory does not exist.
         ReadOnly
     };
 
@@ -100,22 +87,18 @@ using DirectoryConstructor =
 using FileConstructor =
         std::function<std::unique_ptr<File>(const std::string& path)>;
 
-// Struct defining filesystem
 struct FileSystem {
     FileConstructor MakeFile{nullptr};
     DirectoryConstructor MakeDirectory{nullptr};
 
-    // Delete file or directory
-    // Blocking return once the file in deleted.
+    // Removes a file or directory.
     FileRemover RemoveAllWithCallback{nullptr};
 
-    // Convenience wrapper over FileRemover when a callback isn't required.
     Status RemoveAll(const std::string& path, bool blocking) const;
 
     FileRenamer Rename{nullptr};
 };
 
-// DefaultFileSystem implements basic IO functionality
 class DefaultFileSystem : public FileSystem {
 public:
     DefaultFileSystem();

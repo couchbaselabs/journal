@@ -330,7 +330,6 @@ TEST(ChunkRingTest, BatchWindowHoldsBatchedClaimsNotUrgentOnes) {
     ASSERT_TRUE(f2);
     ring2->Publish(std::move(*f2), Status::OK());
 
-    // Urgency::Now ignores the window.
     auto ring3 = makeRing(4, 2, {1h, 1u << 30});
     ASSERT_TRUE(ring3->Append(1, 0, FirstFragment | LastFragment, "tiny", s));
     EXPECT_FALSE(ring3->TryClaim(ChunkRing::Urgency::Batched));

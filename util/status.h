@@ -10,96 +10,63 @@
 
 namespace journal {
 
-// Status implements error status.
-// The default value for the status is OK.
+// Result of an operation: a code and an optional message. Defaults to Ok.
 class Status {
 public:
     enum Code : int {
         // No errors.
         Ok,
 
-        // This is a special case of code OK that indicates there were no errors
-        // in processing the doc lookup request and
-        // the doc was not found.
+        // Ok, but the looked-up item does not exist.
         OkDocNotFound,
 
-        // Internal error indicates the operation failed due to violation of
-        // some internal constraint or some unexpected state or encountering an
-        // unexpected failure condition (for eg compression failure). These are
-        // not recoverable.
+        // An internal invariant was violated. Not recoverable.
         Internal,
 
-        // Invalid indicates the operation or the input argument to a method is
-        // not valid/supported. It is analogous to std::invalid_argument. These
-        // are due to programmatic errors/improper usage of APIs by the user,
-        // for example trying to open an already opened Magma instance.
+        // The operation or an argument is invalid or unsupported.
         Invalid,
 
-        // InvalidKVStore is a sub code under the Invalid code. It is used to
-        // indicate an operation failed because the specified KVStore does not
-        // exist. It is a recoverable error.
+        // A subcode of Invalid: the named instance does not exist.
         InvalidKVStore,
 
-        // Corruption means the on disk state of Magma is not what is expected.
-        // Some examples of corruption: checksum mismatches, decompression
-        // failures, etc. This is an unrecoverable error.
+        // On-disk state is not what was expected, e.g. a checksum mismatch.
         Corruption,
 
-        // NotFound indicates the requested resource does not exist. Whether
-        // recovery is possible or not depends upon the context and what the
-        // resource is. For example, when answering GetDocs, if a sstable is not
-        // found, it means data loss and recovery is not possible.
+        // The requested resource does not exist.
         NotFound,
 
-        // IOError is a generic error returned when a syscall related to file
-        // operations fails. Recovery may be possible by addressing the cause.
-        // TransientIO, DiskFull, NoAccess are special codes under the IOError.
+        // A file syscall failed. TransientIO, DiskFull and NoAccess refine it.
         IOError,
 
-        // ReadOnly means Magma is in a read only mode and a data modification
-        // operation (file delete/create/write/truncate etc) was attempted that
-        // is not allowed. This is a recoverable error. Recovery requires
-        // reopening Magma is read-write mode.
+        // A modification was attempted while opened read-only.
         ReadOnly,
 
-        // TransientIO maps to an error from the filesystem. This is a
-        // recoverable error. To recover, the underlying cause needs to be
-        // addressed. For example, if the error is crossing the limit of number
-        // of open files, increasing the limit will resolve the error.
+        // A recoverable filesystem error, e.g. too many open files.
         TransientIO,
 
-        // DiskFull maps to an error from the filesystem. This is a recoverable
-        // error and can be recovered from if some disk space is freed up.
+        // Out of disk space. Recoverable once space is freed.
         DiskFull,
 
-        // Cancelled indicates an operation (for eg a compaction) was cancelled.
-        // It is safe to retry the operation.
+        // The operation was cancelled and may be retried.
         Cancelled,
 
-        // RetryLater indicates the operation cannot proceed right now due to
-        // some reason and should be retried later.
+        // The operation cannot proceed now; retry later.
         RetryLater,
 
-        // CheckpointNotFound indicates that a checkpoint was not found on disk.
-        // It is a recoverable error. Resolving it depends on the context.
+        // A checkpoint was not found on disk.
         CheckpointNotFound,
 
-        // NoAccess maps to an error from the filesystem. It indicates the
-        // performed syscall is not allowed based on current permissions set on
-        // the file. This is recoverable if the file permissions are revised.
+        // The file's permissions do not allow the syscall.
         NoAccess,
 
-        // EncryptionKeyNotFound indicates that a required encryption key was
-        // not found. It is a recoverable error once the required key is
-        // provided.
+        // A required encryption key was not found.
         EncryptionKeyNotFound,
     };
 
     Status();
     Status(Code code, const std::string& error);
     Status(const std::string& error);
-    // Copy, move and destruction stay inline for the common case of a status
-    // with no message: GET paths assign and drop several per read.
+    // Inline so that copying a status without a message stays cheap.
     Status(const Status& status) : code(status.code) {
         if (status.s) {
             copyState(*status.s);
@@ -108,7 +75,7 @@ public:
     Status(Status&& status) noexcept
         : code(status.code), s(std::move(status.s)) {
     }
-    // Chain the given status with additional message.
+    // Copies status with message prefixed to its message.
     Status(const Status& status, const std::string& message);
     ~Status() {
         if (s) {
@@ -147,24 +114,20 @@ public:
         return !(*this == status);
     }
 
-    // Returns true if code is OK or any subcode of it.
     explicit operator bool() const {
         return IsOK();
     }
 
-    // Returns true if code is OK or any subcode of it.
+    // True for Ok and its subcodes.
     bool IsOK() const {
         return code == Ok || code == OkDocNotFound;
     }
 
-    // Returns true if code is OkDocNotFound.
     bool IsOkDocNotFound() const {
         return code == OkDocNotFound;
     }
 
-    // Returns true if the doc is found by any of the Magma document fetch
-    // methods (byId, bySeqno). This is a helper method and currently maps to
-    // Status::Code::OK.
+    // True for Ok only, excluding the not-found subcode.
     bool IsOkDocFound() const {
         return code == Ok;
     }
@@ -192,7 +155,6 @@ private:
         std::string msg;
     };
 
-    // Allocate and free the message under the default execution env.
     void copyState(const state& from);
     void resetState();
 

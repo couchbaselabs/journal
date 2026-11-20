@@ -1,13 +1,8 @@
 // Copyright 2026 Couchbase, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
-// On-disk format of the journal. Internal.
-//
-// Pure data and pure functions: no IO, no threads. Both the writer (ChunkRing)
-// and the reader (LogDirectory's scanner) derive placement and validity from
-// this file and nowhere else.
-//
-// Segment format version 2. Older segments are rejected with Invalid.
+// On-disk format of the journal. Internal; pure, no IO. The writer and the
+// scanner derive placement and validity from here and nowhere else.
 #pragma once
 
 #include "util/slice.h"
@@ -37,19 +32,14 @@ inline constexpr uint64_t AlignUp(uint64_t v, uint64_t a) {
 enum RecordFlags : uint16_t {
     FirstFragment = 1u << 0,
     LastFragment = 1u << 1,
-    // An empty record closing a chunk whose records end exactly on a block
-    // boundary short of its capacity. Recovery could not otherwise tell
-    // that end from a chunk torn at the same block.
-    //
-    // A Pad with a payload is an aborted append: its fill callback failed
-    // after the span was reserved (see AbortRecord).
+    // Closes a chunk whose records end on a block boundary short of its
+    // capacity, which recovery could not otherwise tell from a tear there.
+    // A Pad with a payload is an aborted append (see AbortRecord).
     Pad = 1u << 2,
-    // The last record of the last chunk written into a segment that
-    // Journal::Rotate ended early; StreamId PadStreamId, no payload. The
-    // rest of the segment is unwritten, and the log continues at the first
-    // record position of the next segment. Valid only as a whole record
-    // that passes the epoch rule, so a torn or older-epoch marker ends the
-    // log like any other bad record. See IsSegmentEnd.
+    // Last record of a segment ended early by Journal::Rotate (StreamId
+    // PadStreamId, no payload); the log continues at the next segment's first
+    // record position. A torn or older-epoch marker ends the log like any
+    // other bad record.
     SegmentEnd = 1u << 3,
 };
 
@@ -68,11 +58,9 @@ struct RecordHeader {
     uint32_t TxnSeq;
     uint16_t Flags;
     uint16_t Type; // always 0
-    // One more than every epoch seen on disk at Open, and stamped into the
-    // header of each segment before this life first writes to it (see
-    // SegmentHeader::Epoch). Must not decrease along the log: a chunk that
-    // a previous life wrote ahead of a hole would otherwise reappear once
-    // this life's writes fill the hole. See RecoveryStop::OlderEpoch.
+    // One more than every epoch on disk at Open. Must not decrease along the
+    // log, or a chunk an earlier life wrote past a hole would reappear once
+    // this life fills the hole. See RecoveryStop::OlderEpoch.
     uint32_t Epoch;
 };
 
@@ -81,9 +69,9 @@ struct SegmentHeader {
     uint64_t SegmentId;
     uint64_t SegmentSize;
     uint32_t ChunkSize;
-    // Highest epoch of any life that created this segment or wrote into it.
-    // Durable before that life's first write into the segment, so the next
-    // Open sees an epoch no stale chunk beyond a hole can reach.
+    // Highest epoch of any life that wrote into this segment, durable before
+    // that life's first write here, so the next Open picks an epoch above any
+    // stale chunk past a hole.
     uint32_t Epoch;
     uint64_t CreateTimeUs;
     uint32_t Crc; // crc32c over the preceding fields
@@ -92,21 +80,17 @@ struct SegmentHeader {
 
 static_assert(sizeof(RecordHeader) == 32);
 
-// A well-formed end-of-segment marker: see RecordFlags::SegmentEnd.
 inline bool IsSegmentEnd(const RecordHeader& h) {
     return (h.Flags & SegmentEnd) && h.StreamId == PadStreamId && h.Len == 0;
 }
 static_assert(sizeof(SegmentHeader) == 44);
 inline constexpr uint32_t RecordHeaderSize = sizeof(RecordHeader);
 
-// Bytes a record with `payloadLen` occupies, header and alignment included.
 inline constexpr uint64_t RecordSize(uint32_t payloadLen) {
     return AlignUp(RecordHeaderSize + uint64_t(payloadLen), RecordAlign);
 }
 
-// Placement of chunks in LSN space. The single source of truth for "where
-// can the next chunk start", used by the ring to place chunks and by the
-// scanner to recognise the unused end of a segment.
+// Chunk placement in LSN space, shared by the ring and the scanner.
 struct Geometry {
     uint64_t segmentSize;
     uint32_t chunkSize;
@@ -131,8 +115,7 @@ struct Geometry {
         return segmentId * segmentSize;
     }
 
-    // Largest payload of one physical record. Bigger logical records are
-    // fragmented by Stream::Append.
+    // Larger logical records are fragmented by Stream::Append.
     uint32_t MaxFragmentPayload() const {
         return chunkSize - RecordHeaderSize - BlockSize;
     }
@@ -148,10 +131,8 @@ void EncodeRecord(std::byte* dst,
                   uint32_t epoch,
                   Slice payload);
 
-// Completes a record whose `len` payload bytes are already at
-// dst + RecordHeaderSize: writes the header (its crc covers the payload as
-// it stands) and zeroes the alignment padding. dst must have RecordSize(len)
-// bytes.
+// Writes the header for `len` payload bytes already at dst + RecordHeaderSize
+// and zeroes the alignment padding. dst must have RecordSize(len) bytes.
 void FinishRecord(std::byte* dst,
                   LSN lsn,
                   uint32_t streamId,
@@ -160,11 +141,9 @@ void FinishRecord(std::byte* dst,
                   uint32_t epoch,
                   uint32_t len);
 
-// Rewrites the span of a record `len` payload bytes long, whose fill failed,
-// as a Pad record whose payload names the abandoned record: the stream id in
-// the first four bytes, then zeros, and its TxnSeq. Readers drop the
-// fragments of that record they have already assembled. The span, and so
-// every later position, is unchanged. dst must have RecordSize(len) bytes.
+// Rewrites a record whose fill failed as a Pad of the same span: payload is
+// the stream id then zeros, TxnSeq is kept. Readers drop the fragments of that
+// record already assembled. dst must have RecordSize(len) bytes.
 void AbortRecord(std::byte* dst,
                  LSN lsn,
                  uint32_t streamId,
@@ -193,13 +172,10 @@ struct ParsedRecord {
     uint64_t size; // RecordSize(header.Len), or the padding length
 };
 
-// Classifies the bytes at p, which sit at log position pos. Pure.
-// minEpoch is the highest epoch of the records before pos.
-//
-// `avail` must reach the next BlockSize boundary past pos, or the end of
-// the segment, whichever comes first; the scanner's window guarantees it.
-// Call only at positions inside a segment where a chunk may continue: the
-// scanner applies Geometry::NextChunkBase for the unused end of a segment.
+// Classifies the bytes at p, at log position pos; minEpoch is the highest
+// epoch before pos. `avail` must reach the next BlockSize boundary or the
+// segment end, whichever is first. Call only where a chunk may continue; the
+// caller handles a segment's unused end via Geometry::NextChunkBase.
 RecordCheck CheckRecord(const std::byte* p,
                         size_t avail,
                         LSN pos,
@@ -213,9 +189,8 @@ SegmentHeader MakeSegmentHeader(uint64_t segmentId,
                                 uint64_t nowUs);
 // Raises the header's epoch and refreshes its crc.
 void SetSegmentEpoch(SegmentHeader& header, uint32_t epoch);
-// Corruption on bad magic, crc or id; Invalid when the format version is not
-// this one or its geometry differs from `expected` (SegmentSize or ChunkSize
-// changed across restarts).
+// Corruption on bad magic, crc or id; Invalid on another format version or a
+// geometry that differs from `expected`.
 Status CheckSegmentHeader(const SegmentHeader& header,
                           uint64_t segmentId,
                           const Geometry& expected);

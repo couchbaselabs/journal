@@ -43,14 +43,13 @@ uint32_t ThreadIndex() {
 } // namespace
 
 struct alignas(HotLine) ChunkRing::Chunk {
-    // Reservation cursor. Writers fetch_add. Reset only by rotate.
+    // Reservation cursor; reset only by rotate.
     alignas(HotLine) std::atomic<uint64_t> tail{0};
     // Bytes fully copied into this chunk.
     alignas(HotLine) std::atomic<uint64_t> committed{0};
     alignas(HotLine) std::atomic<uint32_t> state{Free};
-    // A WaitDurable caller sleeps on this generation while it is open: it
-    // opens the batch window and has woken the napping flushers. Reset by
-    // rotate.
+    // A WaitDurable sleeper arrived while open: the batch window is open and
+    // napping flushers were woken. Reset by rotate.
     mutable std::atomic<bool> awaited{false};
     // Rotate() calls that hold a pointer to this chunk. Appends take none
     // (see AppendWith).
@@ -58,11 +57,9 @@ struct alignas(HotLine) ChunkRing::Chunk {
     // Generation this slot serves. Stored before rotate waits for pins to
     // drain, so a Rotate that pins late always sees the mismatch.
     alignas(HotLine) std::atomic<uint64_t> gen{0};
-    // Bumped by every publish of this slot, success or failure. Waiters
-    // for an LSN in the chunk sleep on one, and each counts itself in and
-    // out, so nothing read per append shares these lines. Striped by thread:
-    // a chunk's waiters arrive together, and on one futex word they queue
-    // on one kernel hash-bucket lock.
+    // Bumped by every publish of this slot. Waiters for an LSN in the chunk
+    // sleep here, off the per-append lines; striped by thread so they don't
+    // all queue on one futex bucket.
     struct alignas(HotLine) Published {
         WakeWord word;
     };
@@ -72,19 +69,17 @@ struct alignas(HotLine) ChunkRing::Chunk {
         return published[thread % WakeStripes].word;
     }
 
-    // Written only by the closer (or the constructor) before the chunk is
-    // made active; read by writers and the flusher after that. A waiter
-    // reads base without a pin, so it is atomic against the next rotate.
+    // Written only by the closer before the chunk is active. Atomic because
+    // a waiter reads it unpinned, racing the next rotate.
     alignas(HotLine) std::atomic<LSN> base{0};
     uint64_t end{0};
-    // What Durable() becomes once this chunk publishes: base + end, or the
-    // next segment's first record position when the chunk ends a segment
-    // (the unwritten rest is skipped, and a reader may start at Durable()).
+    // Durable() once this publishes: base + end, or the next segment's first
+    // record position if it ends a segment (a reader may start at Durable()).
     LSN durableTo{0};
     bool sealsSegment{false};
     Clock::time_point activated;
-    // Set by Publish once the chunk's write returns, for whichever Publish
-    // reaches it in generation order. Guarded by publishMutex.
+    // Write done, awaiting publish in generation order. Guarded by
+    // publishMutex.
     bool written{false};
     Status writeStatus;
     Clock::time_point writtenAt;
@@ -92,8 +87,7 @@ struct alignas(HotLine) ChunkRing::Chunk {
 };
 
 struct ChunkRing::Counters {
-    // Counted on every append, so striped by thread: one line shared by
-    // every appender would bounce between cores on each record.
+    // Per append, so striped by thread.
     struct alignas(64) AppendStripe {
         std::atomic<uint64_t> nAppends{0};
         std::atomic<uint64_t> nAppendBytes{0};
@@ -191,16 +185,15 @@ void ChunkRing::rotate(Chunk& closing, bool endSegment) {
         n.state.wait(st, std::memory_order_acquire);
         st = n.state.load(std::memory_order_acquire);
     }
-    // Invalidate the slot for a stale Rotate before draining pins: with
-    // both sides sequentially consistent, a Rotate either pins before
-    // this store and is waited for, or sees the new generation and leaves.
+    // Store gen before draining pins, both seq_cst: a stale Rotate either
+    // pinned first and is waited for, or sees the new gen and leaves.
     n.gen.store(g + 1, std::memory_order_seq_cst);
     while (n.pins.load(std::memory_order_seq_cst) != 0) {
         CpuRelax();
     }
-    // A block-aligned end short of capacity gets an empty pad record, so
-    // recovery can tell it from a chunk torn at that block (see
-    // RecordFlags::Pad). The closer owns [end, capacity): no copy races it.
+    // A block-aligned end short of capacity gets a pad record so recovery
+    // can tell it from a tear (see RecordFlags::Pad). The closer owns
+    // [end, capacity).
     const LSN closingBase = closing.base.load(std::memory_order_relaxed);
     if (endSegment) {
         FinishRecord(closing.data + closing.end,
@@ -237,9 +230,8 @@ void ChunkRing::rotate(Chunk& closing, bool endSegment) {
     n.activated = Clock::now();
     n.awaited.store(false, std::memory_order_relaxed);
     n.state.store(Active, std::memory_order_release);
-    // Before the tail opens: a stale appender can reserve in g+1 as soon as
-    // it does, and if it closes g+1 its activeGen store must come after
-    // this one.
+    // Before the tail opens: a stale appender may reserve in and close g+1
+    // at once, and its activeGen store must follow this one.
     activeGen.store(g + 1, std::memory_order_release);
     n.tail.store(0, std::memory_order_release);
 
@@ -277,11 +269,10 @@ Status ChunkRing::AppendWith(uint32_t streamId,
     }
     const uint64_t n = RecordSize(len);
     const uint64_t capacity = geometry.chunkSize;
-    // No pin and no generation check: a slot that is not active has its
-    // tail at or past capacity, so a stale reservation fails, and one that
-    // succeeds is a real reservation in whatever generation the slot now
-    // serves (rotate opens the tail last, with release). The slot cannot be
-    // recycled until our bytes are counted in `committed`.
+    // No pin or gen check: an inactive slot's tail is at or past capacity, so
+    // a stale reservation fails, and one that succeeds is real in the slot's
+    // current generation (rotate opens the tail last). The slot is not
+    // recycled until our bytes count in `committed`.
     for (;;) {
         const uint64_t idx = activeGen.load(std::memory_order_acquire);
         Chunk& c = slot(idx);
@@ -309,8 +300,7 @@ Status ChunkRing::AppendWith(uint32_t streamId,
             }
             span = {lsn, lsn + n};
             if (exactFit) {
-                // No later reservation can land inside this chunk, so this
-                // writer is its closer.
+                // Nothing later fits, so this writer is the closer.
                 c.end = capacity;
                 rotate(c);
             }
@@ -318,8 +308,7 @@ Status ChunkRing::AppendWith(uint32_t streamId,
         }
 
         if (pos < capacity) {
-            // Unique closer: exactly one reservation moves tail from below
-            // capacity to at or above it.
+            // Unique closer: the one reservation that crossed capacity.
             c.end = pos;
             rotate(c);
         } else {
@@ -374,9 +363,8 @@ Status ChunkRing::Rotate(LSN& newSegmentStart, bool& rotated) {
             }
             continue;
         }
-        // The unique closer, as in Append. The marker needs room in the
-        // chunk; when the last record leaves none, seal it plainly and
-        // end the segment in the next chunk, which is empty.
+        // Unique closer. With no room for the marker, seal plainly and end
+        // the segment in the next, empty, chunk.
         c.end = pos;
         const bool room = pos + RecordHeaderSize <= capacity;
         rotate(c, room);
@@ -419,8 +407,7 @@ std::optional<ChunkRing::Flush> ChunkRing::TryClaim(Urgency urgency) {
     Chunk* c = nullptr;
     uint64_t g = 0;
     {
-        // try_lock, never block: a waiting writer must not convoy behind
-        // every other waiting writer just to discover there is no work.
+        // Never block: waiting writers would convoy just to find no work.
         if (!claimMutex.try_lock()) {
             return std::nullopt;
         }
@@ -441,9 +428,8 @@ std::optional<ChunkRing::Flush> ChunkRing::TryClaim(Urgency urgency) {
             if (cc.committed.load(std::memory_order_acquire) == 0) {
                 return std::nullopt;
             }
-            // Hold the chunk open for the batch window so commits gather
-            // into one write. Sealing on the very first commit produces
-            // batches of one and drives the sync rate straight back up.
+            // Hold the chunk open for the batch window so commits share one
+            // write; sealing on the first commit gives batches of one.
             if (urgency == Urgency::Batched && !windowOpen(cc)) {
                 return std::nullopt;
             }
@@ -476,13 +462,9 @@ void ChunkRing::Publish(Flush&& flush, const Status& writeStatus) {
     Chunk& mine = *flush.chunk;
     flush.chunk = nullptr;
 
-    // Durability is published strictly in generation order, so a reader
-    // never sees a hole. Writes finish out of order (striped devices), and
-    // a flusher that waited here for the ones ahead would hold its write
-    // slot idle; instead the write that completes the head publishes the
-    // whole written prefix.
-    // Waking sleepers is a syscall per chunk; done under the lock it would
-    // queue every other flusher's Publish behind it.
+    // Publish in generation order so Durable() has no holes. Writes finish
+    // out of order; rather than wait, whoever completes the head publishes
+    // the whole written prefix. Wakes are syscalls, so done after the lock.
     uint64_t first;
     uint64_t last;
     {
@@ -525,10 +507,9 @@ void ChunkRing::Publish(Flush&& flush, const Status& writeStatus) {
         }
         c.state.notify_all();
     }
-    // A chunk stays in flight until it publishes, not until its write
-    // returns: else a flusher that finished out of order claims at once,
-    // seals the active chunk early and writes smaller batches.
-    // After the wakes: the ring may be destroyed once Drained() holds.
+    // In flight until published, not until written: else an out-of-order
+    // flusher claims at once and seals the active chunk early. After the
+    // wakes: the ring may be destroyed once Drained() holds.
     if (last > first) {
         inFlight.fetch_sub(static_cast<uint32_t>(last - first),
                            std::memory_order_acq_rel);
@@ -540,10 +521,9 @@ LSN ChunkRing::Durable() const {
 }
 
 const ChunkRing::Chunk* ChunkRing::holding(LSN lsn) const {
-    // Newest first. A slot seen Active or Sealed under its generation has
-    // that generation's base (rotate stores base before the state), or a
-    // later generation's, which lies past lsn, so the first base below
-    // lsn is the chunk holding it.
+    // Newest first. A live slot under gen g has g's base (rotate stores base
+    // before state) or a later one past lsn, so the first base below lsn
+    // holds it.
     const uint64_t active = activeGen.load(std::memory_order_acquire);
     const uint64_t oldest = publishGen.load(std::memory_order_acquire);
     for (uint64_t g = active + 1; g-- > oldest;) {
@@ -574,12 +554,9 @@ void ChunkRing::WaitDurable(LSN lsn) const {
             failed.load(std::memory_order_acquire)) {
             return;
         }
-        // A sleeper on a still-open chunk opens its batch window (else a
-        // waiter that lost the claim race to a batching flusher sleeps until
-        // the window expires) and wakes napping flushers (else the chunk can
-        // sit unclaimed for a whole nap). A claimed chunk needs no one. Once
-        // per generation: every waiter writing one shared word would bounce
-        // it between cores on every commit.
+        // The first sleeper on an open chunk opens its batch window and wakes
+        // napping flushers, else it may sit until the window or nap expires.
+        // Once per generation, so waiters don't all write one shared line.
         if (c->state.load(std::memory_order_acquire) == Active &&
             !c->awaited.load(std::memory_order_relaxed) &&
             !c->awaited.exchange(true, std::memory_order_acq_rel)) {

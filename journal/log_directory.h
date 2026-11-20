@@ -1,12 +1,8 @@
 // Copyright 2026 Couchbase, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
-// LogDirectory: everything the log keeps on disk. Internal.
-//
-// Owns the segment files (create, prewrite, recycle, reclaim), the
-// background maintenance thread, and the record scanner used both by
-// recovery and by Reader. All file IO goes through
-// Config::FS.
+// Segment files, the maintenance thread, and the record scanner used by
+// recovery and Reader. Internal. All file IO goes through Config::FS.
 //
 // Directory contents:
 //   <16 hex digits>.wal     live segment, id = LSN / SegmentSize
@@ -19,8 +15,7 @@
 //  - A segment's header is durable, under its final name, before any chunk
 //    is written into it. A crash mid-creation leaves only a prepare-* file.
 //  - Metadata work (rename, fallocate, prewrite, directory fsync) runs on the
-//    maintenance thread. Write() does it inline only when the thread fell
-//    behind, which costs latency, never correctness.
+//    maintenance thread; Write() does it inline only if the thread fell behind.
 #pragma once
 
 #include "journal/format.h"
@@ -30,17 +25,13 @@
 
 namespace journal::detail {
 
-// A cursor over the physical records in [from, bound), in LSN order. Read
-// only: it opens its own handles and never touches log state, so it is safe
-// on a live log concurrently with appends when bound <= Durable(). Created
-// by LogDirectory::Scan.
+// Read-only cursor over the physical records in [from, bound), in LSN order.
+// Uses its own handles, so it is safe on a live log when bound <= Durable().
 //
-// Where the writer's placement rule allows a gap the cursor skips it (chunk
-// padding, the unused end of a segment), and a valid SegmentEnd marker moves
-// it to the next segment's first record position. Anything else ends the scan
-// with a RecoveryStop. For recovery that is the tail; for a reader bounded by
-// Durable() it means the bytes below the bound are not what the writer
-// left, which the reader reports.
+// Skips gaps the placement rule allows (chunk padding, a segment's unused end)
+// and follows a valid SegmentEnd to the next segment. Anything else ends the
+// scan with a RecoveryStop: the tail for recovery, corruption for a reader
+// bounded by Durable().
 class Scanner {
 public:
     ~Scanner();
@@ -64,7 +55,6 @@ public:
     // Why the scan ended, when it ended early. EmptyLog if no segment held
     // the start position.
     RecoveryStop Stop() const;
-    // Highest epoch among the records seen.
     uint32_t MaxEpoch() const;
     // Where the next chunk goes: Geometry::NextChunkBase(Tail()), except
     // right after a SegmentEnd marker, where it is the next segment's first
@@ -94,10 +84,9 @@ public:
         uint32_t epoch{0};
     };
 
-    // Creates the directory if needed, validates segment headers against
-    // the config, scans for the tail, zeroes the rest of the tail's block
-    // (a torn chunk's leftovers would otherwise read as a torn record in
-    // front of this life's data), and picks the new epoch.
+    // Validates segment headers against the config, scans for the tail, zeroes
+    // the rest of the tail's block (torn leftovers would read as a torn record
+    // ahead of new data), and picks the new epoch.
     static Status Open(const Config& config,
                        std::unique_ptr<LogDirectory>& out,
                        Recovery& recovery);
@@ -108,11 +97,9 @@ public:
     LogDirectory(const LogDirectory&) = delete;
     LogDirectory& operator=(const LogDirectory&) = delete;
 
-    // Writes bytes at lsn and returns once they are durable per
-    // config.Durability. bytes: BlockSize multiple, aligned, within one
-    // segment. Safe to call concurrently for disjoint ranges. Asks the
-    // maintenance thread for the next segment once this one is a quarter
-    // used.
+    // Returns once bytes are durable per config.Durability. bytes: BlockSize
+    // multiple, aligned, within one segment. Safe concurrently for disjoint
+    // ranges.
     Status Write(LSN lsn, Slice bytes);
 
     // Makes sure segment `id` exists with this life's epoch and an open write
@@ -136,7 +123,7 @@ public:
     void AddStats(Stats& stats) const;
 
 private:
-    struct Impl; // segment fd table, recycle pool, maintenance thread
+    struct Impl;
     explicit LogDirectory(std::unique_ptr<Impl> impl);
     std::unique_ptr<Impl> impl;
 };

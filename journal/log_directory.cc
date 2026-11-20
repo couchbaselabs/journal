@@ -41,7 +41,7 @@ void bump(std::atomic<uint64_t>& max,
     }
 }
 
-// Block-aligned scratch buffer, zero filled, usable with O_DIRECT.
+// Zero-filled, block-aligned for O_DIRECT.
 struct AlignedBuffer {
     explicit AlignedBuffer(size_t n) : size(n) {
         void* p = nullptr;
@@ -123,12 +123,10 @@ struct Scanner::Impl {
 
     LSN pos;
     LSN tail;
-    // Base of the chunk the cursor is in. Known when the scan started at a
-    // chunk base (recovery): every later boundary follows from the records
-    // (padding, an exact fit, a pad record) and the placement rule, so an
-    // aligned non-record position inside a chunk is a tear, not a segment
-    // end. A reader starting mid-chunk cannot derive it and does not need
-    // to: nothing below its bound is torn.
+    // Base of the current chunk, known only when the scan started at a chunk
+    // base (recovery); then an aligned non-record position inside a chunk is a
+    // tear, not a segment end. A reader starting mid-chunk lacks it, but
+    // nothing below its bound is torn.
     std::optional<LSN> chunkStart;
     uint32_t maxEpoch{0};
     // The last record yielded is a SegmentEnd marker.
@@ -373,13 +371,13 @@ struct LogDirectory::Impl {
     std::map<uint64_t, std::unique_ptr<File>> files; // write handles
     std::atomic<uint64_t> startSeg{0};
 
-    // Reclaimed segments parked for reuse, oldest first. Renaming one into
-    // place is far cheaper than allocating and prewriting a fresh file.
+    // Reclaimed segments parked for reuse, oldest first; reusing one skips
+    // allocation and prewrite.
     std::mutex poolMutex;
     std::vector<std::string> recyclePool;
 
-    // Maintenance thread. Writers post a segment to prepare; Trim posts a
-    // reclaim. Both are single slots: the newest request wins.
+    // Writers post a segment to prepare, Reclaim posts a reclaim. Each is a
+    // single slot: the newest request wins.
     std::thread maintenance;
     std::atomic<bool> stopping{false};
     std::atomic<uint64_t> wake{0};
@@ -439,10 +437,8 @@ struct LogDirectory::Impl {
     // when it is already there.
     Status stampEpoch(uint64_t id);
 
-    // Zeroes the rest of the block that holds the recovered tail, so what a
-    // torn chunk left after the last valid record cannot read as a torn
-    // record in front of the next life's chunks. One block, only when
-    // needed.
+    // Zeroes the rest of the tail's block so a torn chunk's leftovers cannot
+    // read as a torn record ahead of the next life's chunks.
     Status cleanTail(LSN tail);
     // Writes a pad record at a block-aligned tail that sits inside a torn
     // chunk, so the boundary the next life starts at is a derivable one.
@@ -611,9 +607,8 @@ Status LogDirectory::Impl::buildSegment(uint64_t id, bool prewrite) {
         }
     }
     auto f = config.FS.MakeFile(tmp);
-    // Through the same direct handle the chunk writes use: a buffered
-    // prewrite leaves the whole segment in the page cache, and every later
-    // O_DIRECT write pays to invalidate its range.
+    // Prewrite through the direct handle: a buffered prewrite fills the page
+    // cache, and every later O_DIRECT write must invalidate its range.
     int flags = File::ReadWrite | File::Create;
     if (!reused) {
         flags |= File::Trunc;
@@ -630,9 +625,8 @@ Status LogDirectory::Impl::buildSegment(uint64_t id, bool prewrite) {
         return s;
     }
     if (!reused && prewrite && config.PrewriteSegments) {
-        // Convert the extents now, sequentially, so no commit has to:
-        // every sync into an unwritten extent is a filesystem journal
-        // transaction otherwise.
+        // Convert unwritten extents now, so no commit's sync pays a filesystem
+        // journal transaction for it.
         AlignedBuffer zeros(PrewriteBufferSize);
         for (uint64_t off = 0; off < config.SegmentSize;
              off += PrewriteBufferSize) {
@@ -988,8 +982,7 @@ Status LogDirectory::Write(LSN lsn, Slice bytes) {
     d.nWriteBytes.fetch_add(bytes.Len(), std::memory_order_relaxed);
     d.nSyncs.fetch_add(1, std::memory_order_relaxed);
 
-    // Segment creation is milliseconds of metadata work; done inline it
-    // would stall every writer on the log.
+    // Prepare the next segment early so no writer waits on its creation.
     if (off > d.config.SegmentSize / 4) {
         d.requestSegment(segId + 1);
     }

@@ -19,8 +19,7 @@ namespace journal {
 
 namespace detail {
 
-// Written on every append. Own cache line, so appends to different streams do
-// not bounce a line shared by small heap neighbours.
+// Own cache line: written on every append.
 struct alignas(64) StreamEntry {
     explicit StreamEntry(uint32_t id) : id(id) {
     }
@@ -39,9 +38,8 @@ struct Journal::Impl {
     std::unique_ptr<LogDirectory> dir;
     std::unique_ptr<ChunkRing> ring;
     LSN recoveredTail{0};
-    // Config::ReadOnly: there is no ring. Durable() is where a writer's next
-    // chunk would begin, as at the start of a read-write open, and readers stop
-    // at the recovered tail, since the bytes between may be a torn chunk.
+    // ReadOnly has no ring. Readers stop at the recovered tail, since bytes
+    // between it and readOnlyDurable may be a torn chunk.
     LSN readOnlyDurable{0};
     LSN readOnlyTail{0};
     RecoveryStop recoveryStop{RecoveryStop::EmptyLog};
@@ -55,22 +53,19 @@ struct Journal::Impl {
     alignas(64) std::atomic<uint64_t> nLeaderFlushes{0};
     std::atomic<uint64_t> nFollowerWaits{0};
 
-    // Durability notifications, drained by whichever thread publishes or
-    // registers. nPending mirrors the map's size so the publish path pays
-    // one load while nothing is registered.
+    // nPending mirrors pending.size() so publish costs one load when idle.
     std::mutex notifyMutex;
     std::multimap<LSN, std::function<void(Status)>> pending;
     std::atomic<size_t> nPending{0};
 
-    // Claims one chunk, writes it and publishes it. False when there was
-    // nothing to claim.
+    // False when there was nothing to claim.
     bool flushOnce(ChunkRing::Urgency urgency) {
         auto flush = ring->TryClaim(urgency);
         if (!flush) {
             return false;
         }
-        // Publishing a chunk that ends a segment moves Durable() into the
-        // next one, so that segment must exist by then.
+        // Publishing a segment's last chunk moves Durable() into the next
+        // segment, so it must exist first.
         Status s;
         if (flush->SealsSegment()) {
             s = dir->EnsureSegment(geometry.SegmentOf(flush->Base()) + 1);
@@ -83,9 +78,8 @@ struct Journal::Impl {
         return true;
     }
 
-    // Pops every pending fn with an LSN <= upTo and runs them with `s`,
-    // outside the mutex and in LSN order within this drain. Drains run
-    // concurrently, so across them callbacks are unordered.
+    // Runs callbacks outside the mutex. Ordered within one drain only;
+    // drains run concurrently.
     void fire(LSN upTo, const Status& s) {
         std::vector<std::function<void(Status)>> ready;
         {
@@ -102,13 +96,10 @@ struct Journal::Impl {
         }
     }
 
-    // Fires what the ring has made durable, and everything else with the
-    // error once it has failed.
     void notifyDurable() {
-        // Pairs with the fence in NotifyDurable. A registration and a
-        // publish each store then load the other's word, so without the
-        // fences both could see the old value and the notification would
-        // wait for a publish that may never come.
+        // Pairs with the fence in NotifyDurable: registration and publish
+        // each store then load the other's word, so without both fences a
+        // callback could miss the publish that satisfies it.
         std::atomic_thread_fence(std::memory_order_seq_cst);
         if (nPending.load(std::memory_order_relaxed) == 0) {
             return;
@@ -119,12 +110,8 @@ struct Journal::Impl {
         }
     }
 
-    // Blocks until lsn is durable, writing a chunk inline whenever no flush
-    // is running: a lone writer pays exactly one device write, and under
-    // load one leader's write covers every follower that committed in the
-    // same window. Waiters only try to lead when nothing is in flight;
-    // hundreds of them hammering the claim lock starves the flushers that
-    // are making progress.
+    // Leads a flush only when nothing is in flight: many waiters contending
+    // for the claim lock would starve the flushers.
     Status waitDurable(LSN lsn) {
         uint32_t tries = 0;
         for (;;) {
@@ -140,9 +127,8 @@ struct Journal::Impl {
                     tries = 0;
                     continue;
                 }
-                // The claim lock was lost to a flusher's poll. Retry rather
-                // than sleep: a lone writer that sleeps here waits for the
-                // flusher's next pass.
+                // Lost the claim to a flusher's poll. Spin rather than sleep,
+                // or a lone writer waits a full flusher pass.
                 if (++tries < 32) {
                     CpuRelax();
                     continue;
@@ -154,14 +140,9 @@ struct Journal::Impl {
         }
     }
 
-    // Background flushers poll the same claim path as inline leaders. After
-    // a write they poll briefly, then nap: a commit with nothing in flight
-    // writes its own chunk inline, and one that sleeps behind a write wakes
-    // a napping flusher (ChunkRing::Nap), so the nap is off its critical
-    // path. Polling longer only races lone writers for their own chunks.
-    // After ~100 ms without a write of their own they sleep until a record
-    // arrives, so an idle journal costs no CPU, and the wake costs an
-    // appender at most once per such idle period.
+    // Spin, then nap, then park after ~100 ms idle. Napping is off the commit
+    // path: a waiter with nothing in flight flushes inline, and one blocked
+    // behind a write wakes a napping flusher.
     void flusherLoop() {
         const auto nap = std::clamp(config.MinFlushInterval,
                                     std::chrono::microseconds(10),
@@ -201,8 +182,6 @@ struct Journal::Impl {
         return false;
     }
 
-    // The destructor body: stops the flushers, fires what is left and
-    // closes the directory.
     void shutdown() {
         stopping.store(true, std::memory_order_release);
         if (ring) {
@@ -211,9 +190,8 @@ struct Journal::Impl {
         for (auto& t : flushers) {
             t.join();
         }
-        // The flushers drained the ring, so once what it published has
-        // fired the rest was never appended. A callback may register
-        // another, so the pass repeats until nothing is pending.
+        // The ring is drained, so what remains was never appended. Loop
+        // because a callback may register another.
         notifyDurable();
         while (nPending.load(std::memory_order_relaxed) != 0) {
             fire(InvalidLSN,
@@ -224,11 +202,9 @@ struct Journal::Impl {
         ring.reset();
     }
 
-    // Reclaims whatever the caller has released. The floor stays inside the
-    // segment holding the last durable byte: segments past it may still be
-    // written into, and recovery finds the tail only in a segment that
-    // exists. When Durable() is a segment's first record position, that
-    // segment exists and holds nothing yet, so everything before it can go.
+    // Keeps the segment holding the last durable byte: recovery finds the
+    // tail only in a segment that exists. If Durable() is a segment's first
+    // record position, that segment exists and everything before it can go.
     void reclaim() {
         const LSN durable = ring->Durable();
         const bool emptySegment =
@@ -253,8 +229,7 @@ struct Reader::Impl {
         LSN begin{0};
         std::string bytes;
     };
-    // Fragments of different streams interleave, so a record in flight is
-    // identified by (StreamId, TxnSeq).
+    // Keyed by (StreamId, TxnSeq): fragments of different streams interleave.
     std::map<std::pair<uint32_t, uint32_t>, Partial> partial;
     std::string assembled;
 
@@ -265,8 +240,6 @@ struct Reader::Impl {
     uint32_t streamId{0};
     Status status;
 
-    // Moves to the next complete record, or ends the read and classifies
-    // why.
     void advance() {
         for (; scan->Valid(); scan->Next()) {
             const RecordHeader& h = scan->Header();
@@ -493,13 +466,10 @@ Journal::Journal(std::unique_ptr<Impl> impl) : impl(std::move(impl)) {
 }
 
 Journal::~Journal() {
-    // A callback that owned the last reference ran inside fire() on a
-    // flusher, which cannot join itself. A thread of its own takes the
-    // Impl and the teardown; the flusher returns through fire() and
-    // flusherLoop touching only the Impl, sees stopping, drains and exits
-    // into that thread's join. A WaitDurable leader or a NotifyDurable
-    // caller holds a reference for the call, so the last one never drops
-    // there.
+    // The last reference dropped in a callback on a flusher, which cannot
+    // join itself. A detached thread owns the Impl and the teardown; the
+    // flusher unwinds touching only the Impl, sees stopping and exits. Other
+    // callers hold a reference for the call, so it never drops there.
     if (impl->onFlusher()) {
         std::thread([impl = std::move(impl)] {
             detail::SetThreadName("jnl:shutdown");
@@ -654,8 +624,7 @@ void Journal::NotifyDurable(LSN lsn, std::function<void(Status)> fn) {
         d.pending.emplace(lsn, std::move(fn));
         d.nPending.store(d.pending.size(), std::memory_order_relaxed);
     }
-    // Drains inline when lsn is already durable, and otherwise closes the
-    // race with a publish that ran before the registration was visible.
+    // Also closes the race with a publish that missed this registration.
     d.notifyDurable();
 }
 

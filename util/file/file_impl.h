@@ -51,7 +51,7 @@ private:
     JOURNAL_DISALLOW_COPY_AND_ASSIGN(BasicFile);
 };
 
-// Uses errno to determine the error code and error string.
+// Builds a status from errno.
 Status FileErrorStatus(const std::string& path,
                        const std::string& msg = "",
                        int64_t offset = -1,
@@ -65,8 +65,6 @@ Status DefaultFileRemover(const std::string& filepath,
 
 Status RemoveAll(const std::string& filepath);
 
-// Create all directories specified by the path including parents if they do not
-// exist
 Status CreateDirectories(const std::string& path);
 
 Status DefaultFileRenamer(const std::string& oldFilePath,

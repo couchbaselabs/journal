@@ -12,7 +12,6 @@ namespace journal {
 
 using namespace std::chrono_literals;
 
-// Maximum number of iterations to check in case of missing files
 static const uint64_t fileNotFoundDebugIterations = 10;
 
 std::unique_ptr<File> DefaultFileConstructor(const std::string& path) {
@@ -154,8 +153,6 @@ Status fileErrorStatus(const std::string& path,
 
     switch (errorCode) {
     case 0:
-        // This is the default value of `std::error_code`, and does not
-        // indicate any error.
         eCode = Status::Code::Ok;
         break;
     case EACCES:

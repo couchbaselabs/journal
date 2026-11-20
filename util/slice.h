@@ -11,7 +11,7 @@
 
 namespace journal {
 
-// Slice points to bytes with a specified length
+// A non-owning view of bytes.
 class Slice {
 public:
     Slice(std::string_view src) : data(src.data()), len(src.size()) {
@@ -67,7 +67,7 @@ public:
         return std::string_view(data, len);
     }
 
-    // SubSlice method that shadows std::string::substr
+    // Like std::string::substr, clamped to the slice.
     Slice SubSlice(size_t pos, size_t n = std::string::npos) const {
         pos = std::min(pos, len);
         return Slice(data + pos, std::min(n, len - pos));

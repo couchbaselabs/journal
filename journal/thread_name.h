@@ -1,11 +1,7 @@
 // Copyright 2026 Couchbase, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
-// SetThreadName: names the calling thread for ps, top and profilers.
-// Internal.
-//
-// platform's create_thread does this too, but links phosphor and folly; the
-// journal builds without them.
+// Names the calling thread for ps, top and profilers.
 #pragma once
 
 #include <pthread.h>

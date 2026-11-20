@@ -1,15 +1,10 @@
 // Copyright 2026 Couchbase, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
-// Crash matrix: a forked child appends on several streams with four
-// flushers and _exits at a random moment. The parent reopens the same
-// directory and checks that each stream's records come back gap-free and
-// intact, including everything the child saw acknowledged. Lives
-// accumulate in one directory, so epochs, recycled segments and torn tails
-// from earlier iterations are all in play. A background thread also rotates
-// the log at random, and sometimes kills the child right after Rotate
-// returns (the marker is most likely not durable) or once the marker's chunk
-// is durable.
+// A forked child appends on several streams and _exits at a random moment,
+// sometimes right around a Rotate. The parent reopens the directory and checks
+// every stream comes back gap-free with all acknowledged records. Lives share
+// one directory, so epochs, recycled segments and torn tails accumulate.
 #include "journal/journal.h"
 #include "journal/log_directory.h"
 #include "journal/tests/test_util.h"

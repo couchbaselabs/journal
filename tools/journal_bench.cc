@@ -35,6 +35,7 @@ struct Args {
     int seconds = 10;
     int warmupSeconds = 15;
     bool syncOnCommit = true;
+    int batch = 1; // appends per commit
     uint64_t segmentMB = 1024;
     uint32_t chunkKB = 8192;
     uint32_t numChunks = 12;
@@ -92,7 +93,7 @@ uint64_t cpuUs() {
 void usage() {
     fprintf(stderr,
             "journal_bench [--path P] [--threads N] [--streams M] "
-            "[--size BYTES] [--seconds S] [--warmup-s S] [--no-sync-on-commit] "
+            "[--size BYTES] [--batch N] [--seconds S] [--warmup-s S] [--no-sync-on-commit] "
             "[--segment-mb N] [--chunk-kb N] [--nchunks N] [--flushers N] "
             "[--flush-us N] [--min-flush-kb N] [--no-dio] [--fdatasync] "
             "[--no-prewrite] [--keep] [--trim-lag-mb N]\n");
@@ -121,6 +122,8 @@ int main(int argc, char** argv) {
             a.warmupSeconds = atoi(next().c_str());
         } else if (k == "--no-sync-on-commit") {
             a.syncOnCommit = false;
+        } else if (k == "--batch") {
+            a.batch = std::max(1, atoi(next().c_str()));
         } else if (k == "--segment-mb") {
             a.segmentMB = strtoull(next().c_str(), nullptr, 10);
         } else if (k == "--chunk-kb") {
@@ -199,7 +202,10 @@ int main(int argc, char** argv) {
             while (!stop.load(std::memory_order_relaxed)) {
                 auto t0 = Clock::now();
                 LSN end = 0;
-                Status r = st.Append(payload, end);
+                Status r;
+                for (int i = 0; i < a.batch && r; i++) {
+                    r = st.Append(payload, end);
+                }
                 if (r && a.syncOnCommit) {
                     r = st.WaitDurable(end);
                 }
@@ -213,7 +219,7 @@ int main(int argc, char** argv) {
                 }
                 if (recording.load(std::memory_order_relaxed)) {
                     lat[t].push_back(uint32_t(us));
-                    ops[t]++;
+                    ops[t] += a.batch;
                 }
             }
             if (!a.syncOnCommit) {
@@ -270,12 +276,13 @@ int main(int argc, char** argv) {
     const uint64_t chunks = after.NChunkWrites - before.NChunkWrites;
     const uint64_t bytes = after.NWriteBytes - before.NWriteBytes;
 
-    printf("threads=%d streams=%d size=%d sync_on_commit=%d chunk=%uK "
+    printf("threads=%d streams=%d size=%d batch=%d sync_on_commit=%d chunk=%uK "
            "nchunks=%u flushers=%u flush=%lluus min_flush=%uK dio=%d mode=%s "
            "errors=%d\n",
            a.threads,
            a.streams,
            a.size,
+           a.batch,
            int(a.syncOnCommit),
            a.chunkKB,
            a.numChunks,
@@ -286,6 +293,7 @@ int main(int argc, char** argv) {
            a.fdatasync ? "fdatasync" : "dsync",
            errors.load());
     printf("  appends/s     %10.0f\n", double(totOps) / secs);
+    printf("  commits/s     %10.0f\n", double(totOps) / a.batch / secs);
     printf("  payload MB/s  %10.1f\n", double(totOps) * a.size / secs / 1e6);
     printf("  WAL MB/s      %10.1f\n", double(bytes) / secs / 1e6);
     printf("  syncs/s       %10.0f   (%.1f appends per sync)\n",

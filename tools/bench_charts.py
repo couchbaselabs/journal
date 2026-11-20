@@ -15,6 +15,11 @@ LATENCY_US = {  # durable commit latency, one record per commit
     "p99": [25, 38, 41, 47, 68, 87, 147, 237],
     "p99.9": [33, 48, 51, 62, 88, 115, 190, 334],
 }
+BATCH10_LATENCY_US = {  # durable commit latency, ten records per commit
+    "p50": [19, 30, 38, 54, 77, 107, 269, 484],
+    "p99": [28, 48, 60, 89, 126, 181, 572, 1044],
+    "p99.9": [44, 63, 81, 113, 166, 236, 659, 1154],
+}
 FIO_DSYNC_4K_IOPS = 155e3  # 4 KiB O_DSYNC writes, 64 jobs
 FIO_DSYNC_1M_GBS = 8.31  # 1 MiB O_DSYNC writes, 16 jobs
 
@@ -83,8 +88,14 @@ def panel(x0, y0, w, h, title, subtitle, series, unit, refs=()):
         pts = " ".join(f"{x:.1f},{y(v):.1f}" for x, v in zip(xs, vals))
         out.append(f'<polyline class="ln {cls.replace("s", "l")}" points="{pts}" stroke-width="2" stroke-linejoin="round"/>')
         out += [marker(shape, x, y(v), cls) for x, v in zip(xs, vals)]
-        if len(series) > 1:
-            out.append(f'<text class="t1" x="{xs[-1] + 10:.1f}" y="{y(vals[-1]) + 4:.1f}" font-size="12">{name}</text>')
+    if len(series) > 1:
+        # End labels, pushed at least 15px apart so they never overlap.
+        ends = sorted((y(vals[-1]), name) for name, vals, _, _ in series)
+        last = -1e9
+        for ly, name in ends:
+            ly = max(ly, last + 15)
+            last = ly
+            out.append(f'<text class="t1" x="{xs[-1] + 10:.1f}" y="{ly + 4:.1f}" font-size="12">{name}</text>')
     return out
 
 
@@ -114,13 +125,17 @@ def main():
     open("docs/throughput.svg", "w").write(
         svg(980, 380, body, "Durable appends per second at batch 1 and 10, and async write bandwidth, by writer threads"))
 
-    series = [("p50", LATENCY_US["p50"], "s1", "circle"), ("p99", LATENCY_US["p99"], "s2", "square"),
-              ("p99.9", LATENCY_US["p99.9"], "s3", "diamond")]
-    body = panel(70, 100, 600, 220, "Durable commit latency (µs)", "1 KiB records, one per commit, append to durable",
-                 series, "")
-    body += legend(470, 30, series)
-    open("docs/latency.svg", "w").write(svg(760, 390, body, "Durable commit latency p50, p99 and p99.9 by writer threads"))
+    def pct(lat):
+        return [("p50", lat["p50"], "s1", "circle"), ("p99", lat["p99"], "s2", "square"),
+                ("p99.9", lat["p99.9"], "s3", "diamond")]
 
+    body = panel(70, 100, 330, 210, "Commit latency, 1 record (µs)", "1 KiB records, append to durable",
+                 pct(LATENCY_US), "")
+    body += panel(560, 100, 330, 210, "Commit latency, 10 records (µs)", "1 KiB records, append to durable",
+                  pct(BATCH10_LATENCY_US), "")
+    body += legend(760, 30, pct(LATENCY_US))
+    open("docs/latency.svg", "w").write(
+        svg(980, 380, body, "Durable commit latency p50, p99 and p99.9 at one and ten records per commit, by writer threads"))
 
 if __name__ == "__main__":
     main()

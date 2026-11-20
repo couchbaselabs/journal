@@ -17,7 +17,7 @@ bandwidth.
 
 ![Durable appends per second at one and ten records per commit, and async write bandwidth, by writer threads](docs/throughput.svg)
 
-![Durable commit latency at p50, p99 and p99.9 by writer threads](docs/latency.svg)
+![Durable commit latency at p50, p99 and p99.9 with one and ten records per commit, by writer threads](docs/latency.svg)
 
 ## Why it is fast
 

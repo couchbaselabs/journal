@@ -511,6 +511,13 @@ void ChunkRing::Publish(Flush&& flush, const Status& writeStatus) {
     // flusher claims at once and seals the active chunk early. After the
     // wakes: the ring may be destroyed once Drained() holds.
     if (last > first) {
+        // A flusher that napped because every slot was taken is woken only
+        // by a chunk's first waiter, once per chunk: wake it again now that
+        // a slot frees, or that chunk waits out the nap.
+        if (slot(claimGen.load(std::memory_order_relaxed))
+                    .awaited.load(std::memory_order_relaxed)) {
+            napWake.Bump();
+        }
         inFlight.fetch_sub(static_cast<uint32_t>(last - first),
                            std::memory_order_acq_rel);
     }

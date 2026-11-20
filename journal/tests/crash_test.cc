@@ -1,3 +1,6 @@
+// Copyright 2026 Couchbase, Inc.
+// SPDX-License-Identifier: Apache-2.0
+
 // Crash matrix: a forked child appends on several streams with four
 // flushers and _exits at a random moment. The parent reopens the same
 // directory and checks that each stream's records come back gap-free and

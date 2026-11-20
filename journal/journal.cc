@@ -1,3 +1,6 @@
+// Copyright 2026 Couchbase, Inc.
+// SPDX-License-Identifier: Apache-2.0
+
 #include "journal/journal.h"
 
 #include "journal/chunk_ring.h"

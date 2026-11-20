@@ -1,4 +1,6 @@
 #!/bin/bash
+# Copyright 2026 Couchbase, Inc.
+# SPDX-License-Identifier: Apache-2.0
 # journal_sweep.sh <journal_bench> <data-dir> [size...]: runs the bench at
 # 1..128 threads, durable and async, for each record size (default 1024),
 # and prints one summary line per run.

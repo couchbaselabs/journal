@@ -1,3 +1,6 @@
+// Copyright 2026 Couchbase, Inc.
+// SPDX-License-Identifier: Apache-2.0
+
 // On-disk format of the journal. Internal.
 //
 // Pure data and pure functions: no IO, no threads. Both the writer (ChunkRing)

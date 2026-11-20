@@ -1,4 +1,6 @@
 #!/bin/sh
+# Copyright 2026 Couchbase, Inc.
+# SPDX-License-Identifier: Apache-2.0
 # Builds and tests every commit on the current branch in its own worktree
 # and prints one row per commit. The googletest download is shared through
 # FETCHCONTENT_BASE_DIR so it happens once.

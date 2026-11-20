@@ -1,3 +1,6 @@
+// Copyright 2026 Couchbase, Inc.
+// SPDX-License-Identifier: Apache-2.0
+
 #include "include/libmagma/file.h"
 #include "include/libmagma/status.h"
 #include "util/file/file_impl.h"

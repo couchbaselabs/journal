@@ -1,3 +1,6 @@
+// Copyright 2026 Couchbase, Inc.
+// SPDX-License-Identifier: Apache-2.0
+
 // LogDirectory: everything the log keeps on disk. Internal.
 //
 // Owns the segment files (create, prewrite, recycle, reclaim), the

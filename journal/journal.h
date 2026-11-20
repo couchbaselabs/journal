@@ -1,3 +1,6 @@
+// Copyright 2026 Couchbase, Inc.
+// SPDX-License-Identifier: Apache-2.0
+
 // Journal: a durable, append-only log that many independent writers share.
 //
 // Each writer appends through a Stream with an id of its choosing. Appends from

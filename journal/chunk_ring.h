@@ -1,3 +1,6 @@
+// Copyright 2026 Couchbase, Inc.
+// SPDX-License-Identifier: Apache-2.0
+
 // ChunkRing: the in-memory part of the log, from Append to Durable. Internal.
 //
 // Owns every lock-free protocol in the library and does no IO, so it is

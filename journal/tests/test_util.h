@@ -1,3 +1,6 @@
+// Copyright 2026 Couchbase, Inc.
+// SPDX-License-Identifier: Apache-2.0
+
 // Shared fixtures for the journal tests: a private temp directory, a
 // small-geometry config over the fault-injecting file system, and raw
 // access to the files the log writes.

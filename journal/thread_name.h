@@ -1,3 +1,6 @@
+// Copyright 2026 Couchbase, Inc.
+// SPDX-License-Identifier: Apache-2.0
+
 // SetThreadName: names the calling thread for ps, top and profilers.
 // Internal.
 //

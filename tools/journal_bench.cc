@@ -1,3 +1,6 @@
+// Copyright 2026 Couchbase, Inc.
+// SPDX-License-Identifier: Apache-2.0
+
 // journal_bench: N writer threads over M streams, each appending a
 // payload and waiting for durability, as magma's SharedWAL does per
 // WriteDocs. Reports throughput, syncs per second and commit latency

@@ -1,3 +1,6 @@
+// Copyright 2026 Couchbase, Inc.
+// SPDX-License-Identifier: Apache-2.0
+
 // NotifyDurable: each callback fires exactly once, in LSN order within one
 // drain, from whichever thread publishes or registers, without opening the
 // batch window.

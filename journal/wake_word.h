@@ -1,3 +1,6 @@
+// Copyright 2026 Couchbase, Inc.
+// SPDX-License-Identifier: Apache-2.0
+
 // WakeWord: a counter threads sleep on until it changes. Internal.
 //
 // On Linux it is a bare futex. std::atomic::wait spins through sched_yield

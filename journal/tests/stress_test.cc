@@ -1,3 +1,6 @@
+// Copyright 2026 Couchbase, Inc.
+// SPDX-License-Identifier: Apache-2.0
+
 // 64 writer threads over 8 streams, every acknowledged record replayed and
 // verified, live and again after a restart.
 #include "journal/journal.h"

@@ -39,8 +39,8 @@ struct Args {
     int batch = 1; // appends per commit
     // Commits each writer keeps in flight, acknowledged by NotifyDurable
     // callbacks instead of WaitDurable. 0 waits for each commit.
-    int asyncCommit = 0;
-    // With --async-commit: register with Journal::NotifyDurable after the
+    int asyncNotify = 0;
+    // With --async-notify: register with Journal::NotifyDurable after the
     // commit instead of passing the callback to its last Append.
     bool notify = false;
     // The journal's own defaults, so a run without flags measures them.
@@ -101,7 +101,7 @@ uint64_t cpuUs() {
 void usage() {
     fprintf(stderr,
             "journal_bench [--path P] [--threads N] [--streams M] "
-            "[--size BYTES] [--batch N] [--async-commit N] [--notify] [--seconds S] [--warmup-s S] [--no-sync-on-commit] "
+            "[--size BYTES] [--batch N] [--async-notify N] [--notify] [--seconds S] [--warmup-s S] [--no-sync-on-commit] "
             "[--segment-mb N] [--chunk-kb N] [--nchunks N] [--flushers N] "
             "[--flush-us N] [--min-flush-kb N] [--no-dio] [--fdatasync] "
             "[--no-prewrite] [--keep] [--trim-lag-mb N]\n");
@@ -132,8 +132,8 @@ int main(int argc, char** argv) {
             a.syncOnCommit = false;
         } else if (k == "--notify") {
             a.notify = true;
-        } else if (k == "--async-commit") {
-            a.asyncCommit = std::max(0, atoi(next().c_str()));
+        } else if (k == "--async-notify") {
+            a.asyncNotify = std::max(0, atoi(next().c_str()));
         } else if (k == "--batch") {
             a.batch = std::max(1, atoi(next().c_str()));
         } else if (k == "--segment-mb") {
@@ -204,10 +204,10 @@ int main(int argc, char** argv) {
     struct alignas(128) WriterStats {
         std::vector<uint32_t> lat;
         uint64_t ops = 0;
-        // --async-commit: callbacks record from flusher threads under mu.
+        // --async-notify: callbacks record from flusher threads under mu.
         std::mutex mu;
         std::atomic<int> inflight{0};
-        // The writer sleeps once it has asyncCommit in flight, until half
+        // The writer sleeps once it has asyncNotify in flight, until half
         // have landed; only then do callbacks wake it, not on every commit.
         std::atomic<bool> waiting{false};
     };
@@ -223,10 +223,10 @@ int main(int argc, char** argv) {
             while (!go.load(std::memory_order_acquire)) {
             }
             WriterStats& ws = stats[t];
-            while (a.asyncCommit && !stop.load(std::memory_order_relaxed)) {
-                if (ws.inflight.load() >= a.asyncCommit) {
+            while (a.asyncNotify && !stop.load(std::memory_order_relaxed)) {
+                if (ws.inflight.load() >= a.asyncNotify) {
                     ws.waiting.store(true);
-                    for (int n = ws.inflight.load(); n > a.asyncCommit / 2;
+                    for (int n = ws.inflight.load(); n > a.asyncNotify / 2;
                          n = ws.inflight.load()) {
                         ws.inflight.wait(n);
                     }
@@ -245,7 +245,7 @@ int main(int argc, char** argv) {
                         ws.lat.push_back(uint32_t(us));
                         ws.ops += a.batch;
                     }
-                    if (ws.inflight.fetch_sub(1) - 1 <= a.asyncCommit / 2 &&
+                    if (ws.inflight.fetch_sub(1) - 1 <= a.asyncNotify / 2 &&
                         ws.waiting.load()) {
                         ws.inflight.notify_one();
                     }
@@ -292,7 +292,7 @@ int main(int argc, char** argv) {
                     stats[t].ops += a.batch;
                 }
             }
-            if (!a.syncOnCommit || a.asyncCommit) {
+            if (!a.syncOnCommit || a.asyncNotify) {
                 (void)st.WaitDurable(st.Tail());
             }
             ws.waiting.store(true);
@@ -350,14 +350,14 @@ int main(int argc, char** argv) {
     const uint64_t chunks = after.NChunkWrites - before.NChunkWrites;
     const uint64_t bytes = after.NWriteBytes - before.NWriteBytes;
 
-    printf("threads=%d streams=%d size=%d batch=%d async_commit=%d%s sync_on_commit=%d chunk=%uK "
+    printf("threads=%d streams=%d size=%d batch=%d async_notify=%d%s sync_on_commit=%d chunk=%uK "
            "nchunks=%u flushers=%u flush=%lluus min_flush=%uK dio=%d mode=%s "
            "errors=%d\n",
            a.threads,
            a.streams,
            a.size,
            a.batch,
-           a.asyncCommit,
+           a.asyncNotify,
            a.notify ? " notify" : "",
            int(a.syncOnCommit),
            a.chunkKB,

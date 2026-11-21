@@ -1,6 +1,7 @@
 # Copyright 2026 Couchbase, Inc.
 # SPDX-License-Identifier: Apache-2.0
-"""Writes docs/throughput.svg, latency.svg, cpu.svg and callbacks.svg from the 1 KiB sweep and
+"""Writes docs/throughput.svg, latency.svg, cpu.svg, async-notify.svg and
+async-notify-scaling.svg from the 1 KiB sweep and
 the fio device limit in BENCHMARKS.md (16 flushers, 32 chunks, pinned to
 NUMA node 1).
 Run from the repository root: python3 tools/bench_charts.py"""
@@ -10,12 +11,12 @@ import math
 THREADS = [1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 2048]
 LAT_THREADS = THREADS[:8]  # latency past 128 writers is queueing, so stop there
 DURABLE_APS = [71e3, 84e3, 166e3, 311e3, 544e3, 831e3, 1164e3, 1590e3, 1913e3, 2188e3, 2147e3, 1946e3]
-# Append callbacks, 64 commits in flight per thread (bc1c167, jemalloc),
-# one or ten records per commit; measured up to 256 threads.
-CALLBACK_APS = [968e3, 1594e3, 2297e3, 2752e3, 2851e3, 3126e3, 3895e3, 3992e3, 4277e3, None, None, None]
-CALLBACK_GBS = [1.80, 2.24, 2.88, 3.15, 3.12, 3.36, 4.15, 4.24, 4.53, None, None, None]
-CALLBACK10_APS = [2751e3, 3457e3, 3943e3, 5290e3, 6003e3, 6100e3, 7335e3, 7574e3, 7570e3, None, None, None]
-CALLBACK10_GBS = [3.26, 3.86, 4.26, 5.65, 6.38, 6.46, 7.75, 8.00, 7.99, None, None, None]
+# Async notify (Append callbacks), 64 commits in flight per thread (bc1c167,
+# jemalloc), one or ten records per commit; measured up to 256 threads.
+NOTIFY_APS = [968e3, 1594e3, 2297e3, 2752e3, 2851e3, 3126e3, 3895e3, 3992e3, 4277e3, None, None, None]
+NOTIFY_GBS = [1.80, 2.24, 2.88, 3.15, 3.12, 3.36, 4.15, 4.24, 4.53, None, None, None]
+NOTIFY10_APS = [2751e3, 3457e3, 3943e3, 5290e3, 6003e3, 6100e3, 7335e3, 7574e3, 7570e3, None, None, None]
+NOTIFY10_GBS = [3.26, 3.86, 4.26, 5.65, 6.38, 6.46, 7.75, 8.00, 7.99, None, None, None]
 BATCH10_APS = [494e3, 609e3, 969e3, 1525e3, 2323e3, 3117e3, 3696e3, 4554e3, 5759e3, 6777e3, 6385e3, 6306e3]
 DURABLE_GBS = [0.29, 0.34, 0.38, 0.64, 1.05, 1.53, 1.81, 2.08, 2.26, 2.45, 2.34, 2.09]  # bytes written, one record per commit
 BATCH10_GBS = [0.61, 0.75, 1.17, 1.71, 2.59, 3.52, 4.06, 4.91, 6.14, 7.20, 6.76, 6.67]  # bytes written, ten records per commit
@@ -41,13 +42,13 @@ CPU_US = {  # CPU microseconds per append
     "async": [0.5, 0.7, 0.9, 1.0, 1.5, 2.7, 3.1, 3.2, 3.2, 3.3, 3.5, 3.9],
 }
 # One record per commit, at bc1c167 with jemalloc: (threads, commits/s,
-# p50 µs, cores, p99.9 µs). Blocking: WaitDurable per commit. Callbacks:
+# p50 µs, cores, p99.9 µs). Blocking: WaitDurable per commit. Async notify:
 # Append callbacks, 64 commits in flight per thread.
 BLOCKING = [(1, 73e3, 12, 0.91, 39), (2, 85e3, 23, 1.63, 47), (4, 163e3, 23, 2.06, 56),
             (8, 305e3, 25, 3.71, 63), (16, 547e3, 27, 6.61, 66), (32, 838e3, 36, 11.18, 82),
             (64, 1194e3, 51, 14.97, 111), (128, 1592e3, 75, 17.72, 222),
             (256, 1883e3, 122, 18.75, 446), (512, 2164e3, 211, 18.03, 790)]
-CALLBACKS = [(1, 968e3, 32, 7.13, 135), (2, 1594e3, 47, 7.55, 193), (4, 2297e3, 75, 6.78, 241),
+ASYNC_NOTIFY = [(1, 968e3, 32, 7.13, 135), (2, 1594e3, 47, 7.55, 193), (4, 2297e3, 75, 6.78, 241),
              (8, 2752e3, 138, 6.15, 439), (16, 2851e3, 279, 5.41, 894),
              (32, 3126e3, 559, 5.71, 1329), (64, 3895e3, 873, 7.69, 2038),
              (128, 3992e3, 1763, 8.74, 3640), (256, 4277e3, 3310, 10.18, 6643)]
@@ -201,43 +202,43 @@ def xy_panel(x0, y0, w, h, title, subtitle, series, col, xmax, ymax):
     return out
 
 
-def callbacks_chart():
+def async_notify_chart():
     blk = ("blocking: one thread per commit", BLOCKING, "s1", "circle")
     # Up to 32 threads: past that p50 is milliseconds and flattens the rest.
-    cbk = ("callbacks: 64 commits in flight per thread",
-           [p for p in CALLBACKS if p[0] <= 32], "s4", "triangle")
+    cbk = ("async notify: 64 commits in flight per thread",
+           [p for p in ASYNC_NOTIFY if p[0] <= 32], "s4", "triangle")
     body = xy_panel(70, 100, 330, 210, "Commit latency, p50 (µs)",
                     "1 KiB records, one per commit; labels are threads",
                     [blk, cbk], 2, 3.5e6, 600)
     body += xy_panel(560, 100, 330, 210, "Commit latency, p99.9 (µs)", "the same runs",
                      [blk, cbk], 4, 3.5e6, 1500)
     body += legend(70, 30, [blk, cbk])
-    open("docs/callbacks.svg", "w").write(
+    open("docs/async-notify.svg", "w").write(
         svg(980, 380, body, "p50 and p99.9 commit latency against commits per second, "
-            "for blocking threads and for commit callbacks"))
+            "for blocking commits and for async notify"))
 
 
-def callbacks_scaling_chart():
+def async_notify_scaling_chart():
     threads = [p[0] for p in BLOCKING]
-    by = {p[0]: p for p in CALLBACKS}
+    by = {p[0]: p for p in ASYNC_NOTIFY}
 
     def col(points, k):
         return [points[t][k] if t in points else None for t in threads]
 
     blk_by = {p[0]: p for p in BLOCKING}
     blk = ("blocking", "s1", "circle")
-    cbk = ("callbacks, 64 in flight", "s4", "triangle")
+    cbk = ("async notify", "s4", "triangle")
     body = panel(70, 100, 330, 210, "Durable commits per second",
-                 "1 KiB records, one per commit",
+                 "1 KiB records, one per commit; async notify: 64 in flight per thread",
                  [(blk[0], col(blk_by, 1), blk[1], blk[2]), (cbk[0], col(by, 1), cbk[1], cbk[2])],
                  "count", threads=threads)
     body += panel(560, 100, 330, 210, "CPU cores used", "writers and flushers, the same runs",
                   [(blk[0], col(blk_by, 3), blk[1], blk[2]), (cbk[0], col(by, 3), cbk[1], cbk[2])],
                   "", threads=threads)
     body += legend(70, 30, [(blk[0], [], blk[1], blk[2]), (cbk[0], [], cbk[1], cbk[2])])
-    open("docs/callbacks-scaling.svg", "w").write(
+    open("docs/async-notify-scaling.svg", "w").write(
         svg(980, 380, body, "Durable commits per second and CPU cores by threads, "
-            "for blocking threads and for commit callbacks"))
+            "for blocking commits and for async notify"))
 
 
 def legend(x, y, series):
@@ -259,21 +260,21 @@ def main():
     b1 = ("batch 1", "s1", "circle")
     b10 = ("batch 10", "s2", "square")
     asy = ("async", "s3", "diamond")
-    cbk = ("callbacks, batch 1", "s4", "triangle")
-    cbk10 = ("callbacks, batch 10", "s5", "down")
+    cbk = ("async notify, batch 1", "s4", "triangle")
+    cbk10 = ("async notify, batch 10", "s5", "down")
 
     def ser(spec, vals):
         return (spec[0], vals, spec[1], spec[2])
 
     body = panel(70, 100, 330, 210, "Durable appends per second",
-                 "1 KiB records; callbacks: 64 commits in flight per thread",
-                 [ser(b10, BATCH10_APS), ser(b1, DURABLE_APS), ser(cbk, CALLBACK_APS),
-                  ser(cbk10, CALLBACK10_APS)], "count",
+                 "1 KiB records; async notify: 64 commits in flight per thread",
+                 [ser(b10, BATCH10_APS), ser(b1, DURABLE_APS), ser(cbk, NOTIFY_APS),
+                  ser(cbk10, NOTIFY10_APS)], "count",
                  [(FIO_SYNC_4K_IOPS, "device limit: 155k synced 4 KiB writes/s (fio)")],
                  mid_label="legend")
     body += panel(560, 100, 330, 210, "Bytes written per second (GB/s)", "the same runs, and async appends",
                   [ser(asy, ASYNC_GBS), ser(b10, BATCH10_GBS), ser(b1, DURABLE_GBS),
-                   ser(cbk, CALLBACK_GBS), ser(cbk10, CALLBACK10_GBS)], "",
+                   ser(cbk, NOTIFY_GBS), ser(cbk10, NOTIFY10_GBS)], "",
                   [(FIO_DSYNC_1M_GBS, "device limit: 8.3 GB/s of O_DSYNC writes (fio)")],
                   mid_label="legend")
     body += legend(70, 30, [ser(b1, []), ser(b10, []), ser(asy, []), ser(cbk, []),
@@ -311,5 +312,5 @@ def cpu_chart():
 if __name__ == "__main__":
     main()
     cpu_chart()
-    callbacks_chart()
-    callbacks_scaling_chart()
+    async_notify_chart()
+    async_notify_scaling_chart()

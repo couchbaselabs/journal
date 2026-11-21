@@ -12,7 +12,7 @@ text{font-family:-apple-system,"Segoe UI",Helvetica,Arial,sans-serif}
 </style>
 <rect class="bg" width="980" height="380" rx="8"/>
 <text class="t1" x="70" y="66" font-size="15" font-weight="600">Durable appends per second</text>
-<text class="t2" x="70" y="84" font-size="12">1 KiB records; callbacks: 64 commits in flight per thread</text>
+<text class="t2" x="70" y="84" font-size="12">1 KiB records; async notify: 64 commits in flight per thread</text>
 <line class="grid" x1="70" x2="400" y1="310.0" y2="310.0" stroke-width="1"/>
 <text class="mu" x="62" y="314.0" font-size="11" text-anchor="end">0</text>
 <line class="grid" x1="70" x2="400" y1="268.0" y2="268.0" stroke-width="1"/>
@@ -190,7 +190,7 @@ text{font-family:-apple-system,"Segoe UI",Helvetica,Arial,sans-serif}
 <path class="s3" d="M223.0,25.0 L228.0,30.0 L223.0,35.0 L218.0,30.0 Z"/>
 <text class="t2" x="233" y="34" font-size="12">async</text>
 <path class="s4" d="M282.0,25.0 L287.0,34.0 L277.0,34.0 Z"/>
-<text class="t2" x="292" y="34" font-size="12">callbacks, batch 1</text>
-<path class="s5" d="M432.0,35.0 L437.0,26.0 L427.0,26.0 Z"/>
-<text class="t2" x="442" y="34" font-size="12">callbacks, batch 10</text>
+<text class="t2" x="292" y="34" font-size="12">async notify, batch 1</text>
+<path class="s5" d="M453.0,35.0 L458.0,26.0 L448.0,26.0 Z"/>
+<text class="t2" x="463" y="34" font-size="12">async notify, batch 10</text>
 </svg>

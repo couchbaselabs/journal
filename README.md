@@ -11,17 +11,17 @@ aligned writes instead of one small sync per commit.
 
 On three NVMe drives that sustain 155k synced 4 KiB writes per second, Journal
 makes 1.59M 1 KiB commits per second durable at 128 writers, with a p99.9
-latency of 0.2 ms. With commit callbacks, 32 threads make 3.1M commits per
+latency of 0.2 ms. With async notify, 32 threads make 3.1M commits per
 second durable on under 6 cores, and with ten records per commit they fill
-the drives: 7.6M records per second, 8.0 GB/s. With ten records per commit, it makes up to 6.8M records per
-second durable. When appends do not wait, it writes up to 8.5 GB/s, 97% of
-what `fio` writes to the drives without syncing.
+the drives: 7.6M records per second, 8.0 GB/s. When appends do not wait, it
+writes up to 8.5 GB/s, 97% of what `fio` writes to the drives without
+syncing.
 
 ![Durable appends per second, and bytes written per second against the device limit, by writer threads](docs/throughput.svg)
 
-![Durable commits per second and CPU cores by threads, for blocking threads and for commit callbacks](docs/callbacks-scaling.svg)
+![Durable commits per second and CPU cores by threads, for blocking commits and for async notify](docs/async-notify-scaling.svg)
 
-![p50 and p99.9 commit latency against commits per second, for blocking threads and for commit callbacks](docs/callbacks.svg)
+![p50 and p99.9 commit latency against commits per second, for blocking commits and for async notify](docs/async-notify.svg)
 
 ![Durable commit latency at p50, p99 and p99.9 with one and ten records per commit, by writer threads](docs/latency.svg)
 
@@ -48,10 +48,10 @@ what `fio` writes to the drives without syncing.
 ## Features
 
 - Any number of streams in one log, each with an id that you choose.
-- Two ways to commit: `WaitDurable` blocks the caller, and `Append` can take
-  a callback that runs once the record is durable. With callbacks, a few
-  threads keep thousands of commits in flight instead of one thread per
-  commit. `NotifyDurable` runs a callback at any LSN without forcing a
+- Two ways to commit: `WaitDurable` blocks the caller, or async notify:
+  `Append` takes a callback that runs once the record is durable. With async
+  notify, a few threads keep thousands of commits in flight instead of one
+  thread per commit. `NotifyDurable` runs a callback at any LSN without forcing a
   write.
 - `AppendWith` fills a record in place, at its final position in the log.
   Use it for payloads that depend on that position, such as encryption.
@@ -176,7 +176,7 @@ commits/s with one record per commit and 6.8M appends/s (7.2 GB/s) with ten.
 With one record per commit, the limit is the CPU cost of putting each
 waiting writer to sleep and waking it, not the device.
 
-Commit callbacks remove that cost: a thread appends, passes a callback, and
+Async notify removes that cost: a thread appends, passes a callback, and
 moves on, so each thread keeps many commits in flight. With 64 in flight per
 thread, 4 threads make 2.3M commits/s durable at p50 75 µs on 7 cores, more
 than blocking threads reach at all (2.16M with 512 threads, p50 211 µs, 18

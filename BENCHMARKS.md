@@ -99,16 +99,17 @@ with three in flight. Ten records per commit share one sleep and wake, so
 batch 10 gets further: 7.20 GB/s at 512 writers, 87% of `fio`'s synced
 bandwidth.
 
-## Commits without blocking a thread
+## Commits without blocking a thread (async notify)
 
-`Append(payload, end, onDurable)` runs a callback once the record is
-durable, so a thread keeps many commits in flight (`--async-commit N`: each
+With async notify, `Append(payload, end, onDurable)` runs a callback once
+the record is durable, so a thread keeps many commits in flight
+(`--async-notify N`: each
 thread keeps N commits in flight and sleeps until half have landed when it
 reaches N). One record per commit, 64 in flight per thread, against
 blocking `WaitDurable` from one thread per commit. Same build (`bc1c167`,
 the platform's jemalloc), 20 s runs:
 
-| Threads | Callbacks commits/s | p50 µs | p99.9 µs | Cores | Blocking commits/s | p50 µs | p99.9 µs | Cores |
+| Threads | Async notify commits/s | p50 µs | p99.9 µs | Cores | Blocking commits/s | p50 µs | p99.9 µs | Cores |
 |---|---|---|---|---|---|---|---|---|
 | 1 | 968k | 32 | 135 | 7.1 | 73k | 12 | 39 | 0.9 |
 | 2 | 1.59M | 47 | 193 | 7.6 | 85k | 23 | 47 | 1.6 |
@@ -121,10 +122,10 @@ the platform's jemalloc), 20 s runs:
 | 256 | 4.28M | 3,310 | 6,643 | 10.2 | 1.88M | 122 | 446 | 18.8 |
 | 512 | | | | | 2.16M | 211 | 790 | 18.0 |
 
-Four callback threads pass the blocking peak, which takes 512 threads, at
-about a third of its p50 and CPU. CPU stays near 6 cores however many commits are
-in flight; blocking pays a futex sleep and wake per commit. At equal
-throughput callbacks have the lower latency; past about 2.8M commits/s more
+Four async-notify threads pass the blocking peak, which takes 512 threads,
+at about a third of its p50 and CPU. CPU stays at 5-10 cores up to 256
+threads; blocking pays a futex sleep and wake per commit. At equal
+throughput async notify has the lower latency; past about 2.8M commits/s more
 in flight mostly adds latency. `Journal::NotifyDurable` registered after
 each commit instead reaches 0.62M commits/s: it never opens the batch
 window, so each commit waits out `MinFlushInterval`, and every registration
@@ -155,7 +156,7 @@ callback per ten records and reach the drives' bandwidth:
 
 8.00 GB/s is 96% of `fio`'s synced 1 MiB writes.
 
-Callback commits write more bytes than they carry: 1.80 GB/s for 0.99 GB/s
+Async-notify commits write more bytes than they carry: 1.80 GB/s for 0.99 GB/s
 of records at 1 thread, 3.36 GB/s for 3.20 GB/s at 32. Each callback opens
 its chunk's batch window, so chunks are written small, and every write is
 padded to a 4 KiB block.

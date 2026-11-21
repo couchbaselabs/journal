@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 980 380" width="980" height="380" role="img" aria-label="p50 and p99.9 commit latency against commits per second, for blocking threads and for commit callbacks">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 980 380" width="980" height="380" role="img" aria-label="p50 and p99.9 commit latency against commits per second, for blocking commits and for async notify">
 <style>
 .bg{fill:#fcfcfb}.t1{fill:#0b0b0b}.t2{fill:#52514e}.mu{fill:#898781}
 .grid{stroke:#e4e3df}.axis{stroke:#898781}.ref{stroke:#52514e}
@@ -114,5 +114,5 @@ text{font-family:-apple-system,"Segoe UI",Helvetica,Arial,sans-serif}
 <circle class="s1" cx="70.0" cy="30.0" r="4"/>
 <text class="t2" x="80" y="34" font-size="12">blocking: one thread per commit</text>
 <path class="s4" d="M311.0,25.0 L316.0,34.0 L306.0,34.0 Z"/>
-<text class="t2" x="321" y="34" font-size="12">callbacks: 64 commits in flight per thread</text>
+<text class="t2" x="321" y="34" font-size="12">async notify: 64 commits in flight per thread</text>
 </svg>

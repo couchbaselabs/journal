@@ -313,19 +313,22 @@ Status ChunkRing::AppendWith(uint32_t streamId,
             c.end = pos;
             rotate(c);
         } else {
-            // Someone else is closing; wait for the new generation.
+            // Someone else is closing; wait for the new generation. A full
+            // tail can also be the previous generation's, read in the gap
+            // before rotate reopens the slot: then retry, never sleep, as
+            // nothing would wake us.
             counters->nRotationSpins.fetch_add(1, std::memory_order_relaxed);
-            for (int i = 0; i < 64; i++) {
-                if (activeGen.load(std::memory_order_acquire) != idx) {
-                    break;
-                }
+            const auto closing = [&] {
+                return activeGen.load(std::memory_order_acquire) == idx &&
+                       c.tail.load(std::memory_order_acquire) >= capacity;
+            };
+            for (int i = 0; i < 64 && closing(); i++) {
                 CpuRelax();
             }
-            // Load the word before re-checking: a rotation after the check
-            // changes it, so the wait returns.
+            // Load the word before re-checking: rotate bumps it after the
+            // reopen, so a change after the check makes the wait return.
             const uint32_t seen = rotatedWake.Load();
-            if (activeGen.load(std::memory_order_acquire) == idx &&
-                !failed.load(std::memory_order_acquire)) {
+            if (closing() && !failed.load(std::memory_order_acquire)) {
                 rotatedWake.Wait(seen);
             }
         }

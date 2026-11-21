@@ -2,27 +2,27 @@
 # SPDX-License-Identifier: Apache-2.0
 """Writes docs/throughput.svg and docs/latency.svg from the 1 KiB sweep and
 the fio device limit in BENCHMARKS.md (16 flushers, 32 chunks, pinned to
-one NUMA node).
+NUMA node 1).
 Run from the repository root: python3 tools/bench_charts.py"""
 
 import math
 
 THREADS = [1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 2048]
 LAT_THREADS = THREADS[:8]  # latency past 128 writers is queueing, so stop there
-DURABLE_APS = [72e3, 84e3, 163e3, 306e3, 540e3, 841e3, 1177e3, 1548e3, 2003e3, 2181e3, 2174e3, 1961e3]
-BATCH10_APS = [482e3, 618e3, 970e3, 1483e3, 2280e3, 3060e3, 3720e3, 4589e3, 5840e3, 6760e3, 6406e3, 6434e3]
-DURABLE_GBS = [0.30, 0.34, 0.37, 0.62, 1.04, 1.57, 1.84, 2.03, 2.37, 2.44, 2.37, 2.11]  # bytes written, one record per commit
-BATCH10_GBS = [0.59, 0.76, 1.18, 1.67, 2.55, 3.45, 4.09, 4.95, 6.23, 7.18, 6.79, 6.80]  # bytes written, ten records per commit
-ASYNC_GBS = [3.40, 3.43, 4.84, 7.90, 7.88, 7.92, 7.75, 8.20, 8.15, 8.09, 7.94, 7.79]  # bytes written, appends never wait
+DURABLE_APS = [74e3, 84e3, 164e3, 309e3, 536e3, 828e3, 1170e3, 1538e3, 1892e3, 2145e3, 2118e3, 1926e3]
+BATCH10_APS = [496e3, 618e3, 986e3, 1527e3, 2286e3, 3053e3, 3636e3, 4449e3, 5667e3, 6639e3, 6355e3, 6202e3]
+DURABLE_GBS = [0.30, 0.34, 0.36, 0.63, 1.02, 1.53, 1.83, 2.01, 2.24, 2.40, 2.31, 2.07]  # bytes written, one record per commit
+BATCH10_GBS = [0.61, 0.76, 1.20, 1.72, 2.56, 3.45, 4.00, 4.80, 6.05, 7.05, 6.73, 6.56]  # bytes written, ten records per commit
+ASYNC_GBS = [3.31, 3.65, 5.65, 7.92, 7.57, 7.87, 7.82, 7.72, 7.80, 8.05, 7.89, 7.56]  # bytes written, appends never wait
 LATENCY_US = {  # durable commit latency, one record per commit
-    "p50": [13, 23, 23, 25, 27, 35, 51, 76],
-    "p99": [25, 38, 39, 45, 51, 68, 110, 181],
-    "p99.9": [80, 83, 85, 93, 100, 118, 145, 247],
+    "p50": [12, 23, 23, 24, 27, 35, 51, 76],
+    "p99": [25, 38, 38, 45, 57, 91, 113, 190],
+    "p99.9": [33, 84, 49, 92, 108, 125, 147, 257],
 }
 BATCH10_LATENCY_US = {  # durable commit latency, ten records per commit
-    "p50": [19, 30, 39, 50, 68, 105, 173, 267],
-    "p99": [30, 49, 83, 118, 118, 153, 297, 510],
-    "p99.9": [88, 92, 121, 162, 158, 183, 355, 704],
+    "p50": [19, 31, 39, 50, 67, 105, 176, 275],
+    "p99": [30, 51, 62, 99, 129, 158, 304, 520],
+    "p99.9": [87, 99, 105, 145, 165, 191, 364, 703],
 }
 FIO_DSYNC_1M_GBS = 8.31  # 1 MiB O_DSYNC writes, 16 jobs
 FIO_SYNC_4K_IOPS = 155e3  # 4 KiB synced writes, 64 jobs
@@ -42,7 +42,7 @@ text{font-family:-apple-system,"Segoe UI",Helvetica,Arial,sans-serif}
 
 def nice_max(v):
     mag = 10 ** math.floor(math.log10(v))
-    for m in (1, 2, 2.5, 5, 10):
+    for m in (1, 2, 2.5, 3, 5, 10):
         if v <= m * mag:
             return m * mag
 

@@ -155,9 +155,12 @@ commits share each device write.
 | 32 | 798k | 37 / 121 | 2.90M | 7.47M |
 | 64 | 1.25M | 48 / 143 | 3.58M | 7.28M |
 | 128 | 1.74M | 67 / 236 | 4.42M | 7.43M |
+| 512 | 2.23M | 200 / 872 | 5.99M | 6.58M |
 
 Durable throughput keeps rising past 128 writers and peaks near 512: 2.23M
 commits/s with one record per commit and 6.0M appends/s (6.4 GB/s) with ten.
+Async throughput falls past 128 writers, when runnable writers outnumber the
+80 cores.
 With one record per commit, the limit is the CPU cost of putting each
 waiting writer to sleep and waking it, not the device.
 

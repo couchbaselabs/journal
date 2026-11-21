@@ -85,6 +85,10 @@ Durable throughput peaks near 512 writers, below the device's bandwidth.
 | 1024 | 2.14M | 2.33 | 406 / 1,756 | 5.55M | 5.88 | 1,745 / 4,287 |
 | 2048 | 1.90M | 2.04 | 945 / 3,631 | 5.61M | 5.94 | 3,553 / 8,027 |
 
+Async appends, which never sleep, peak at 32 writers and fall once runnable
+writers outnumber the 80 cores: 7.53 GB/s at 256 threads, 6.95 at 512,
+6.00 at 1024, and 6.51 at 2048.
+
 With one record per commit, the limit is the CPU cost of waiting, not the
 device. Each commit sleeps on a futex and is woken, about 12 µs of CPU. At
 512 writers the writers spend 69% of their CPU in the kernel, while the

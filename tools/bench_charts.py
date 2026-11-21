@@ -6,12 +6,13 @@ Run from the repository root: python3 tools/bench_charts.py"""
 
 import math
 
-THREADS = [1, 2, 4, 8, 16, 32, 64, 128]
-DURABLE_APS = [73e3, 73e3, 142e3, 267e3, 480e3, 798e3, 1249e3, 1744e3]
-BATCH10_APS = [486e3, 582e3, 974e3, 1468e3, 2177e3, 2901e3, 3576e3, 4423e3]
-DURABLE_GBS = [0.30, 0.29, 0.33, 0.52, 0.84, 1.26, 1.77, 2.24]  # bytes written, one record per commit
-BATCH10_GBS = [0.60, 0.72, 1.18, 1.66, 2.45, 3.25, 3.93, 4.77]  # bytes written, ten records per commit
-ASYNC_GBS = [3.33, 3.42, 3.20, 4.99, 7.15, 7.88, 7.69, 7.84]  # bytes written, appends never wait
+THREADS = [1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 2048]
+LAT_THREADS = THREADS[:8]  # latency past 128 writers is queueing, so stop there
+DURABLE_APS = [73e3, 73e3, 142e3, 267e3, 480e3, 798e3, 1249e3, 1744e3, 2078e3, 2226e3, 2141e3, 1901e3]
+BATCH10_APS = [486e3, 582e3, 974e3, 1468e3, 2177e3, 2901e3, 3576e3, 4423e3, 5438e3, 5991e3, 5547e3, 5611e3]
+DURABLE_GBS = [0.30, 0.29, 0.33, 0.52, 0.84, 1.26, 1.77, 2.24, 2.45, 2.49, 2.33, 2.04]  # bytes written, one record per commit
+BATCH10_GBS = [0.60, 0.72, 1.18, 1.66, 2.45, 3.25, 3.93, 4.77, 5.80, 6.36, 5.88, 5.94]  # bytes written, ten records per commit
+ASYNC_GBS = [3.33, 3.42, 3.20, 4.99, 7.15, 7.88, 7.69, 7.84, 7.53, 6.95, 6.00, 6.51]  # bytes written, appends never wait
 LATENCY_US = {  # durable commit latency, one record per commit
     "p50": [12, 25, 27, 28, 31, 37, 48, 67],
     "p99": [25, 65, 44, 48, 63, 80, 110, 169],
@@ -64,12 +65,12 @@ def marker(shape, x, y, cls):
             f'L{x:.1f},{y + 5:.1f} L{x - 5:.1f},{y:.1f} Z"/>')
 
 
-def panel(x0, y0, w, h, title, subtitle, series, unit, refs=()):
+def panel(x0, y0, w, h, title, subtitle, series, unit, refs=(), threads=THREADS):
     """series: (name, values, class, marker). refs: (value, label) lines."""
     out = [f'<text class="t1" x="{x0}" y="{y0 - 34}" font-size="15" font-weight="600">{title}</text>',
            f'<text class="t2" x="{x0}" y="{y0 - 16}" font-size="12">{subtitle}</text>']
     top = nice_max(max([max(v) for _, v, _, _ in series] + [r for r, _ in refs]))
-    xs = [x0 + w * i / (len(THREADS) - 1) for i in range(len(THREADS))]
+    xs = [x0 + w * i / (len(threads) - 1) for i in range(len(threads))]
 
     def y(v):
         return y0 + h - h * v / top
@@ -79,7 +80,7 @@ def panel(x0, y0, w, h, title, subtitle, series, unit, refs=()):
         out.append(f'<line class="grid" x1="{x0}" x2="{x0 + w}" y1="{y(v):.1f}" y2="{y(v):.1f}" stroke-width="1"/>')
         out.append(f'<text class="mu" x="{x0 - 8}" y="{y(v) + 4:.1f}" font-size="11" text-anchor="end">{fmt(v, unit)}</text>')
     out.append(f'<line class="axis" x1="{x0}" x2="{x0 + w}" y1="{y0 + h}" y2="{y0 + h}" stroke-width="1"/>')
-    for x, t in zip(xs, THREADS):
+    for x, t in zip(xs, threads):
         out.append(f'<text class="mu" x="{x:.1f}" y="{y0 + h + 18}" font-size="11" text-anchor="middle">{t}</text>')
     out.append(f'<text class="t2" x="{x0 + w / 2}" y="{y0 + h + 38}" font-size="12" text-anchor="middle">writer threads</text>')
     for value, label in refs:
@@ -141,9 +142,9 @@ def main():
                 ("p99.9", lat["p99.9"], "s3", "diamond")]
 
     body = panel(70, 100, 330, 210, "Commit latency, 1 record (µs)", "1 KiB records, append to durable",
-                 pct(LATENCY_US), "")
+                 pct(LATENCY_US), "", threads=LAT_THREADS)
     body += panel(560, 100, 330, 210, "Commit latency, 10 records (µs)", "1 KiB records, append to durable",
-                  pct(BATCH10_LATENCY_US), "")
+                  pct(BATCH10_LATENCY_US), "", threads=LAT_THREADS)
     body += legend(760, 30, pct(LATENCY_US))
     open("docs/latency.svg", "w").write(
         svg(980, 380, body, "Durable commit latency p50, p99 and p99.9 at one and ten records per commit, by writer threads"))

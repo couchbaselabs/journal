@@ -159,15 +159,11 @@ commits share each device write.
 Durable throughput keeps rising past 128 writers and peaks near 512: 2.23M
 commits/s with one record per commit and 6.0M appends/s (6.4 GB/s) with ten.
 With one record per commit, the limit is the CPU cost of putting each
-waiting writer to sleep and waking it, not the device. On a two-socket host,
-pin the writers to one NUMA node: writers on both sockets share the chunk's
-reservation counter, and async throughput at 4 threads rises from 2.9M to
-5.0M appends/s when pinned.
+waiting writer to sleep and waking it, not the device.
 
 [`BENCHMARKS.md`](BENCHMARKS.md) has every thread count, the commit latency
-with ten records per commit, runs up to 2048 writers, the two-socket
-measurements, the device writes per second, and the `fio`
-commands.
+with ten records per commit, runs up to 2048 writers, the device writes
+per second, and the `fio` commands.
 
 ## License
 

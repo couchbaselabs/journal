@@ -207,6 +207,9 @@ int main(int argc, char** argv) {
         // --async-commit: callbacks record from flusher threads under mu.
         std::mutex mu;
         std::atomic<int> inflight{0};
+        // The writer sleeps once it has asyncCommit in flight, until half
+        // have landed; only then do callbacks wake it, not on every commit.
+        std::atomic<bool> waiting{false};
     };
     std::vector<WriterStats> stats(a.threads);
     std::atomic<int> errors{0};
@@ -221,9 +224,13 @@ int main(int argc, char** argv) {
             }
             WriterStats& ws = stats[t];
             while (a.asyncCommit && !stop.load(std::memory_order_relaxed)) {
-                for (int n = ws.inflight.load(); n >= a.asyncCommit;
-                     n = ws.inflight.load()) {
-                    ws.inflight.wait(n);
+                if (ws.inflight.load() >= a.asyncCommit) {
+                    ws.waiting.store(true);
+                    for (int n = ws.inflight.load(); n > a.asyncCommit / 2;
+                         n = ws.inflight.load()) {
+                        ws.inflight.wait(n);
+                    }
+                    ws.waiting.store(false, std::memory_order_relaxed);
                 }
                 auto t0 = Clock::now();
                 auto onDurable = [&ws, &a, &recording, &errors, t0](Status st) {
@@ -238,8 +245,10 @@ int main(int argc, char** argv) {
                         ws.lat.push_back(uint32_t(us));
                         ws.ops += a.batch;
                     }
-                    ws.inflight.fetch_sub(1);
-                    ws.inflight.notify_one();
+                    if (ws.inflight.fetch_sub(1) - 1 <= a.asyncCommit / 2 &&
+                        ws.waiting.load()) {
+                        ws.inflight.notify_one();
+                    }
                 };
                 ws.inflight.fetch_add(1);
                 LSN end = 0;
@@ -286,6 +295,7 @@ int main(int argc, char** argv) {
             if (!a.syncOnCommit || a.asyncCommit) {
                 (void)st.WaitDurable(st.Tail());
             }
+            ws.waiting.store(true);
             for (int n = ws.inflight.load(); n > 0; n = ws.inflight.load()) {
                 ws.inflight.wait(n);
             }

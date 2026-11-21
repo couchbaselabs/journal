@@ -85,6 +85,15 @@ add_journal_test(crash_test journal/tests/crash_test.cc)
 
 add_executable(journal_bench tools/journal_bench.cc)
 target_link_libraries(journal_bench PRIVATE journal)
+# The benchmark allocates with the platform's jemalloc, as Couchbase Server
+# does, when the checkout has it built: the noprefix build replaces malloc.
+find_library(WAL_JEMALLOC jemalloc_noprefix
+    PATHS ${WAL_CB_ROOT}/build/tlm/deps/jemalloc_noprefix.exploded/lib
+    NO_DEFAULT_PATH)
+if(WAL_JEMALLOC)
+    target_link_libraries(journal_bench PRIVATE ${WAL_JEMALLOC})
+    message(STATUS "journal_bench uses jemalloc: ${WAL_JEMALLOC}")
+endif()
 add_test(NAME bench_smoke
     COMMAND journal_bench --path ${CMAKE_CURRENT_BINARY_DIR}/bench_smoke
         --threads 4 --streams 2 --size 1024 --seconds 1 --warmup-s 0

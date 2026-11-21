@@ -19,6 +19,8 @@ writes up to 8.05 GB/s, 97% of the drives' synced write bandwidth.
 
 ![Durable commit latency at p50, p99 and p99.9 with one and ten records per commit, by writer threads](docs/latency.svg)
 
+![CPU cores used and CPU microseconds per append, by writer threads](docs/cpu.svg)
+
 ## Why it is fast
 
 - **No lock on the append path.** An append reserves space with one atomic

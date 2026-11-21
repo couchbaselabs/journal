@@ -1,6 +1,6 @@
 # Copyright 2026 Couchbase, Inc.
 # SPDX-License-Identifier: Apache-2.0
-"""Writes docs/throughput.svg and docs/latency.svg from the 1 KiB sweep and
+"""Writes docs/throughput.svg, docs/latency.svg and docs/cpu.svg from the 1 KiB sweep and
 the fio device limit in BENCHMARKS.md (16 flushers, 32 chunks, pinned to
 NUMA node 1).
 Run from the repository root: python3 tools/bench_charts.py"""
@@ -24,6 +24,17 @@ BATCH10_LATENCY_US = {  # durable commit latency, ten records per commit
     "p99": [30, 51, 62, 99, 129, 158, 304, 520],
     "p99.9": [87, 99, 105, 145, 165, 191, 364, 703],
 }
+CORES = {  # CPU cores the whole process used (writers and flushers)
+    "batch 1": [0.91, 1.61, 2.10, 3.70, 6.32, 10.82, 14.84, 16.98, 18.90, 17.61, 17.43, 16.25],
+    "batch 10": [0.89, 1.42, 1.77, 2.52, 4.07, 6.21, 7.44, 9.34, 11.83, 13.85, 13.84, 15.51],
+    "async": [1.53, 2.53, 4.62, 8.46, 16.67, 33.21, 39.83, 39.90, 39.97, 39.97, 39.97, 39.97],
+}
+CPU_US = {  # CPU microseconds per append
+    "batch 1": [12.2, 19.2, 12.8, 12.0, 11.8, 13.1, 12.7, 11.0, 10.0, 8.2, 8.2, 8.4],
+    "batch 10": [1.8, 2.3, 1.8, 1.7, 1.8, 2.0, 2.0, 2.1, 2.1, 2.1, 2.2, 2.5],
+    "async": [0.5, 0.7, 0.9, 1.1, 2.3, 4.5, 5.4, 5.5, 5.4, 5.2, 5.3, 5.6],
+}
+NUM_CPUS = 40  # logical CPUs the benchmark may run on
 FIO_DSYNC_1M_GBS = 8.31  # 1 MiB O_DSYNC writes, 16 jobs
 FIO_SYNC_4K_IOPS = 155e3  # 4 KiB synced writes, 64 jobs
 
@@ -150,5 +161,21 @@ def main():
     open("docs/latency.svg", "w").write(
         svg(980, 380, body, "Durable commit latency p50, p99 and p99.9 at one and ten records per commit, by writer threads"))
 
+def cpu_chart():
+    def modes(table):
+        return [("batch 1", table["batch 1"], "s1", "circle"),
+                ("batch 10", table["batch 10"], "s2", "square"),
+                ("async", table["async"], "s3", "diamond")]
+
+    body = panel(70, 100, 330, 210, "CPU cores used", "writers and flushers, 1 KiB records",
+                 modes(CORES), "", [(NUM_CPUS, f"CPU limit: {NUM_CPUS} logical CPUs")])
+    body += panel(560, 100, 330, 210, "CPU per append (µs)", "the same runs",
+                  modes(CPU_US), "")
+    body += legend(640, 30, modes(CORES))
+    open("docs/cpu.svg", "w").write(
+        svg(980, 380, body, "CPU cores used and CPU microseconds per append, by writer threads"))
+
+
 if __name__ == "__main__":
     main()
+    cpu_chart()

@@ -1,0 +1,163 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 980 380" width="980" height="380" role="img" aria-label="CPU cores used and CPU microseconds per append, by writer threads">
+<style>
+.bg{fill:#fcfcfb}.t1{fill:#0b0b0b}.t2{fill:#52514e}.mu{fill:#898781}
+.grid{stroke:#e4e3df}.axis{stroke:#898781}.ref{stroke:#52514e}
+.s1{fill:#2a78d6}.s2{fill:#eb6834}.s3{fill:#1baf7a}
+.l1{stroke:#2a78d6}.l2{stroke:#eb6834}.l3{stroke:#1baf7a}.ln{fill:none}
+@media (prefers-color-scheme:dark){
+.bg{fill:#1a1a19}.t1{fill:#f0efec}.t2{fill:#c3c2b7}.grid{stroke:#383835}.ref{stroke:#c3c2b7}
+.s1{fill:#3987e5}.s2{fill:#d95926}.s3{fill:#199e70}
+.l1{stroke:#3987e5}.l2{stroke:#d95926}.l3{stroke:#199e70}}
+text{font-family:-apple-system,"Segoe UI",Helvetica,Arial,sans-serif}
+</style>
+<rect class="bg" width="980" height="380" rx="8"/>
+<text class="t1" x="70" y="66" font-size="15" font-weight="600">CPU cores used</text>
+<text class="t2" x="70" y="84" font-size="12">writers and flushers, 1 KiB records</text>
+<line class="grid" x1="70" x2="400" y1="310.0" y2="310.0" stroke-width="1"/>
+<text class="mu" x="62" y="314.0" font-size="11" text-anchor="end">0</text>
+<line class="grid" x1="70" x2="400" y1="268.0" y2="268.0" stroke-width="1"/>
+<text class="mu" x="62" y="272.0" font-size="11" text-anchor="end">10</text>
+<line class="grid" x1="70" x2="400" y1="226.0" y2="226.0" stroke-width="1"/>
+<text class="mu" x="62" y="230.0" font-size="11" text-anchor="end">20</text>
+<line class="grid" x1="70" x2="400" y1="184.0" y2="184.0" stroke-width="1"/>
+<text class="mu" x="62" y="188.0" font-size="11" text-anchor="end">30</text>
+<line class="grid" x1="70" x2="400" y1="142.0" y2="142.0" stroke-width="1"/>
+<text class="mu" x="62" y="146.0" font-size="11" text-anchor="end">40</text>
+<line class="grid" x1="70" x2="400" y1="100.0" y2="100.0" stroke-width="1"/>
+<text class="mu" x="62" y="104.0" font-size="11" text-anchor="end">50</text>
+<line class="axis" x1="70" x2="400" y1="310" y2="310" stroke-width="1"/>
+<text class="mu" x="70.0" y="328" font-size="11" text-anchor="middle">1</text>
+<text class="mu" x="100.0" y="328" font-size="11" text-anchor="middle">2</text>
+<text class="mu" x="130.0" y="328" font-size="11" text-anchor="middle">4</text>
+<text class="mu" x="160.0" y="328" font-size="11" text-anchor="middle">8</text>
+<text class="mu" x="190.0" y="328" font-size="11" text-anchor="middle">16</text>
+<text class="mu" x="220.0" y="328" font-size="11" text-anchor="middle">32</text>
+<text class="mu" x="250.0" y="328" font-size="11" text-anchor="middle">64</text>
+<text class="mu" x="280.0" y="328" font-size="11" text-anchor="middle">128</text>
+<text class="mu" x="310.0" y="328" font-size="11" text-anchor="middle">256</text>
+<text class="mu" x="340.0" y="328" font-size="11" text-anchor="middle">512</text>
+<text class="mu" x="370.0" y="328" font-size="11" text-anchor="middle">1024</text>
+<text class="mu" x="400.0" y="328" font-size="11" text-anchor="middle">2048</text>
+<text class="t2" x="235.0" y="348" font-size="12" text-anchor="middle">writer threads</text>
+<line class="ref" x1="70" x2="400" y1="142.0" y2="142.0" stroke-width="1.5" stroke-dasharray="5 4"/>
+<line class="ref" x1="78" x2="102" y1="116" y2="116" stroke-width="1.5" stroke-dasharray="5 4"/>
+<text class="t2" x="108" y="120" font-size="11">CPU limit: 40 logical CPUs</text>
+<polyline class="ln l1" points="70.0,306.2 100.0,303.2 130.0,301.2 160.0,294.5 190.0,283.5 220.0,264.6 250.0,247.7 280.0,238.7 310.0,230.6 340.0,236.0 370.0,236.8 400.0,241.8" stroke-width="2" stroke-linejoin="round"/>
+<circle class="s1" cx="70.0" cy="306.2" r="4"/>
+<circle class="s1" cx="100.0" cy="303.2" r="4"/>
+<circle class="s1" cx="130.0" cy="301.2" r="4"/>
+<circle class="s1" cx="160.0" cy="294.5" r="4"/>
+<circle class="s1" cx="190.0" cy="283.5" r="4"/>
+<circle class="s1" cx="220.0" cy="264.6" r="4"/>
+<circle class="s1" cx="250.0" cy="247.7" r="4"/>
+<circle class="s1" cx="280.0" cy="238.7" r="4"/>
+<circle class="s1" cx="310.0" cy="230.6" r="4"/>
+<circle class="s1" cx="340.0" cy="236.0" r="4"/>
+<circle class="s1" cx="370.0" cy="236.8" r="4"/>
+<circle class="s1" cx="400.0" cy="241.8" r="4"/>
+<polyline class="ln l2" points="70.0,306.3 100.0,304.0 130.0,302.6 160.0,299.4 190.0,292.9 220.0,283.9 250.0,278.8 280.0,270.8 310.0,260.3 340.0,251.8 370.0,251.9 400.0,244.9" stroke-width="2" stroke-linejoin="round"/>
+<rect class="s2" x="66.0" y="302.3" width="8" height="8" rx="1"/>
+<rect class="s2" x="96.0" y="300.0" width="8" height="8" rx="1"/>
+<rect class="s2" x="126.0" y="298.6" width="8" height="8" rx="1"/>
+<rect class="s2" x="156.0" y="295.4" width="8" height="8" rx="1"/>
+<rect class="s2" x="186.0" y="288.9" width="8" height="8" rx="1"/>
+<rect class="s2" x="216.0" y="279.9" width="8" height="8" rx="1"/>
+<rect class="s2" x="246.0" y="274.8" width="8" height="8" rx="1"/>
+<rect class="s2" x="276.0" y="266.8" width="8" height="8" rx="1"/>
+<rect class="s2" x="306.0" y="256.3" width="8" height="8" rx="1"/>
+<rect class="s2" x="336.0" y="247.8" width="8" height="8" rx="1"/>
+<rect class="s2" x="366.0" y="247.9" width="8" height="8" rx="1"/>
+<rect class="s2" x="396.0" y="240.9" width="8" height="8" rx="1"/>
+<polyline class="ln l3" points="70.0,303.6 100.0,299.4 130.0,290.6 160.0,274.5 190.0,240.0 220.0,170.5 250.0,142.7 280.0,142.4 310.0,142.1 340.0,142.1 370.0,142.1 400.0,142.1" stroke-width="2" stroke-linejoin="round"/>
+<path class="s3" d="M70.0,298.6 L75.0,303.6 L70.0,308.6 L65.0,303.6 Z"/>
+<path class="s3" d="M100.0,294.4 L105.0,299.4 L100.0,304.4 L95.0,299.4 Z"/>
+<path class="s3" d="M130.0,285.6 L135.0,290.6 L130.0,295.6 L125.0,290.6 Z"/>
+<path class="s3" d="M160.0,269.5 L165.0,274.5 L160.0,279.5 L155.0,274.5 Z"/>
+<path class="s3" d="M190.0,235.0 L195.0,240.0 L190.0,245.0 L185.0,240.0 Z"/>
+<path class="s3" d="M220.0,165.5 L225.0,170.5 L220.0,175.5 L215.0,170.5 Z"/>
+<path class="s3" d="M250.0,137.7 L255.0,142.7 L250.0,147.7 L245.0,142.7 Z"/>
+<path class="s3" d="M280.0,137.4 L285.0,142.4 L280.0,147.4 L275.0,142.4 Z"/>
+<path class="s3" d="M310.0,137.1 L315.0,142.1 L310.0,147.1 L305.0,142.1 Z"/>
+<path class="s3" d="M340.0,137.1 L345.0,142.1 L340.0,147.1 L335.0,142.1 Z"/>
+<path class="s3" d="M370.0,137.1 L375.0,142.1 L370.0,147.1 L365.0,142.1 Z"/>
+<path class="s3" d="M400.0,137.1 L405.0,142.1 L400.0,147.1 L395.0,142.1 Z"/>
+<text class="t1" x="410.0" y="146.1" font-size="12">async</text>
+<text class="t1" x="410.0" y="245.8" font-size="12">batch 1</text>
+<text class="t1" x="410.0" y="260.8" font-size="12">batch 10</text>
+<text class="t1" x="560" y="66" font-size="15" font-weight="600">CPU per append (µs)</text>
+<text class="t2" x="560" y="84" font-size="12">the same runs</text>
+<line class="grid" x1="560" x2="890" y1="310.0" y2="310.0" stroke-width="1"/>
+<text class="mu" x="552" y="314.0" font-size="11" text-anchor="end">0</text>
+<line class="grid" x1="560" x2="890" y1="268.0" y2="268.0" stroke-width="1"/>
+<text class="mu" x="552" y="272.0" font-size="11" text-anchor="end">4</text>
+<line class="grid" x1="560" x2="890" y1="226.0" y2="226.0" stroke-width="1"/>
+<text class="mu" x="552" y="230.0" font-size="11" text-anchor="end">8</text>
+<line class="grid" x1="560" x2="890" y1="184.0" y2="184.0" stroke-width="1"/>
+<text class="mu" x="552" y="188.0" font-size="11" text-anchor="end">12</text>
+<line class="grid" x1="560" x2="890" y1="142.0" y2="142.0" stroke-width="1"/>
+<text class="mu" x="552" y="146.0" font-size="11" text-anchor="end">16</text>
+<line class="grid" x1="560" x2="890" y1="100.0" y2="100.0" stroke-width="1"/>
+<text class="mu" x="552" y="104.0" font-size="11" text-anchor="end">20</text>
+<line class="axis" x1="560" x2="890" y1="310" y2="310" stroke-width="1"/>
+<text class="mu" x="560.0" y="328" font-size="11" text-anchor="middle">1</text>
+<text class="mu" x="590.0" y="328" font-size="11" text-anchor="middle">2</text>
+<text class="mu" x="620.0" y="328" font-size="11" text-anchor="middle">4</text>
+<text class="mu" x="650.0" y="328" font-size="11" text-anchor="middle">8</text>
+<text class="mu" x="680.0" y="328" font-size="11" text-anchor="middle">16</text>
+<text class="mu" x="710.0" y="328" font-size="11" text-anchor="middle">32</text>
+<text class="mu" x="740.0" y="328" font-size="11" text-anchor="middle">64</text>
+<text class="mu" x="770.0" y="328" font-size="11" text-anchor="middle">128</text>
+<text class="mu" x="800.0" y="328" font-size="11" text-anchor="middle">256</text>
+<text class="mu" x="830.0" y="328" font-size="11" text-anchor="middle">512</text>
+<text class="mu" x="860.0" y="328" font-size="11" text-anchor="middle">1024</text>
+<text class="mu" x="890.0" y="328" font-size="11" text-anchor="middle">2048</text>
+<text class="t2" x="725.0" y="348" font-size="12" text-anchor="middle">writer threads</text>
+<polyline class="ln l1" points="560.0,181.9 590.0,108.4 620.0,175.6 650.0,184.0 680.0,186.1 710.0,172.4 740.0,176.7 770.0,194.5 800.0,205.0 830.0,223.9 860.0,223.9 890.0,221.8" stroke-width="2" stroke-linejoin="round"/>
+<circle class="s1" cx="560.0" cy="181.9" r="4"/>
+<circle class="s1" cx="590.0" cy="108.4" r="4"/>
+<circle class="s1" cx="620.0" cy="175.6" r="4"/>
+<circle class="s1" cx="650.0" cy="184.0" r="4"/>
+<circle class="s1" cx="680.0" cy="186.1" r="4"/>
+<circle class="s1" cx="710.0" cy="172.4" r="4"/>
+<circle class="s1" cx="740.0" cy="176.7" r="4"/>
+<circle class="s1" cx="770.0" cy="194.5" r="4"/>
+<circle class="s1" cx="800.0" cy="205.0" r="4"/>
+<circle class="s1" cx="830.0" cy="223.9" r="4"/>
+<circle class="s1" cx="860.0" cy="223.9" r="4"/>
+<circle class="s1" cx="890.0" cy="221.8" r="4"/>
+<polyline class="ln l2" points="560.0,291.1 590.0,285.9 620.0,291.1 650.0,292.1 680.0,291.1 710.0,289.0 740.0,289.0 770.0,287.9 800.0,287.9 830.0,287.9 860.0,286.9 890.0,283.8" stroke-width="2" stroke-linejoin="round"/>
+<rect class="s2" x="556.0" y="287.1" width="8" height="8" rx="1"/>
+<rect class="s2" x="586.0" y="281.9" width="8" height="8" rx="1"/>
+<rect class="s2" x="616.0" y="287.1" width="8" height="8" rx="1"/>
+<rect class="s2" x="646.0" y="288.1" width="8" height="8" rx="1"/>
+<rect class="s2" x="676.0" y="287.1" width="8" height="8" rx="1"/>
+<rect class="s2" x="706.0" y="285.0" width="8" height="8" rx="1"/>
+<rect class="s2" x="736.0" y="285.0" width="8" height="8" rx="1"/>
+<rect class="s2" x="766.0" y="283.9" width="8" height="8" rx="1"/>
+<rect class="s2" x="796.0" y="283.9" width="8" height="8" rx="1"/>
+<rect class="s2" x="826.0" y="283.9" width="8" height="8" rx="1"/>
+<rect class="s2" x="856.0" y="282.9" width="8" height="8" rx="1"/>
+<rect class="s2" x="886.0" y="279.8" width="8" height="8" rx="1"/>
+<polyline class="ln l3" points="560.0,304.8 590.0,302.6 620.0,300.6 650.0,298.4 680.0,285.9 710.0,262.8 740.0,253.3 770.0,252.2 800.0,253.3 830.0,255.4 860.0,254.3 890.0,251.2" stroke-width="2" stroke-linejoin="round"/>
+<path class="s3" d="M560.0,299.8 L565.0,304.8 L560.0,309.8 L555.0,304.8 Z"/>
+<path class="s3" d="M590.0,297.6 L595.0,302.6 L590.0,307.6 L585.0,302.6 Z"/>
+<path class="s3" d="M620.0,295.6 L625.0,300.6 L620.0,305.6 L615.0,300.6 Z"/>
+<path class="s3" d="M650.0,293.4 L655.0,298.4 L650.0,303.4 L645.0,298.4 Z"/>
+<path class="s3" d="M680.0,280.9 L685.0,285.9 L680.0,290.9 L675.0,285.9 Z"/>
+<path class="s3" d="M710.0,257.8 L715.0,262.8 L710.0,267.8 L705.0,262.8 Z"/>
+<path class="s3" d="M740.0,248.3 L745.0,253.3 L740.0,258.3 L735.0,253.3 Z"/>
+<path class="s3" d="M770.0,247.2 L775.0,252.2 L770.0,257.2 L765.0,252.2 Z"/>
+<path class="s3" d="M800.0,248.3 L805.0,253.3 L800.0,258.3 L795.0,253.3 Z"/>
+<path class="s3" d="M830.0,250.4 L835.0,255.4 L830.0,260.4 L825.0,255.4 Z"/>
+<path class="s3" d="M860.0,249.3 L865.0,254.3 L860.0,259.4 L855.0,254.3 Z"/>
+<path class="s3" d="M890.0,246.2 L895.0,251.2 L890.0,256.2 L885.0,251.2 Z"/>
+<text class="t1" x="900.0" y="225.8" font-size="12">batch 1</text>
+<text class="t1" x="900.0" y="255.2" font-size="12">async</text>
+<text class="t1" x="900.0" y="287.8" font-size="12">batch 10</text>
+<circle class="s1" cx="640.0" cy="30.0" r="4"/>
+<text class="t2" x="650" y="34" font-size="12">batch 1</text>
+<rect class="s2" x="709.0" y="26.0" width="8" height="8" rx="1"/>
+<text class="t2" x="723" y="34" font-size="12">batch 10</text>
+<path class="s3" d="M793.0,25.0 L798.0,30.0 L793.0,35.0 L788.0,30.0 Z"/>
+<text class="t2" x="803" y="34" font-size="12">async</text>
+</svg>

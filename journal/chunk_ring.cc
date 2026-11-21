@@ -234,6 +234,7 @@ void ChunkRing::rotate(Chunk& closing, bool endSegment) {
     // at once, and its activeGen store must follow this one.
     activeGen.store(g + 1, std::memory_order_release);
     n.tail.store(0, std::memory_order_release);
+    rotatedWake.Bump();
 
     closing.state.store(Sealed, std::memory_order_release);
     closing.state.notify_all();
@@ -320,8 +321,12 @@ Status ChunkRing::AppendWith(uint32_t streamId,
                 }
                 CpuRelax();
             }
-            if (activeGen.load(std::memory_order_acquire) == idx) {
-                std::this_thread::yield();
+            // Load the word before re-checking: a rotation after the check
+            // changes it, so the wait returns.
+            const uint32_t seen = rotatedWake.Load();
+            if (activeGen.load(std::memory_order_acquire) == idx &&
+                !failed.load(std::memory_order_acquire)) {
+                rotatedWake.Wait(seen);
             }
         }
         if (failed.load(std::memory_order_acquire)) {
@@ -500,6 +505,9 @@ void ChunkRing::Publish(Flush&& flush, const Status& writeStatus) {
     }
     // A slot may already serve a later generation: its waiters then see a
     // spurious wake and re-check.
+    if (failed.load(std::memory_order_acquire)) {
+        rotatedWake.Bump();
+    }
     for (uint64_t g = first; g < last; ++g) {
         Chunk& c = slot(g);
         for (auto& p : c.published) {

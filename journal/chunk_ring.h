@@ -225,6 +225,10 @@ private:
     // Bumped by the first WaitDurable sleeper on an open chunk, the one time
     // a napping flusher delays a commit.
     alignas(HotLine) mutable WakeWord napWake;
+    // Bumped by each rotation and by failure: writers that find the active
+    // chunk closing sleep here, since a full ring holds the closer for a
+    // whole chunk write.
+    alignas(HotLine) WakeWord rotatedWake;
 
     alignas(HotLine) std::atomic<LSN> durable{0};
     alignas(HotLine) mutable std::mutex failureMutex;

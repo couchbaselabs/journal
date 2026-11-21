@@ -10,6 +10,10 @@ import math
 THREADS = [1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 2048]
 LAT_THREADS = THREADS[:8]  # latency past 128 writers is queueing, so stop there
 DURABLE_APS = [71e3, 84e3, 166e3, 311e3, 544e3, 831e3, 1164e3, 1590e3, 1913e3, 2188e3, 2147e3, 1946e3]
+# Append callbacks, 64 commits in flight per thread (bc1c167, jemalloc);
+# measured up to 32 threads.
+CALLBACK_APS = [968e3, 1594e3, 2297e3, 2752e3, 2851e3, 3126e3, None, None, None, None, None, None]
+CALLBACK_GBS = [1.80, 2.24, 2.88, 3.15, 3.12, 3.36, None, None, None, None, None, None]
 BATCH10_APS = [494e3, 609e3, 969e3, 1525e3, 2323e3, 3117e3, 3696e3, 4554e3, 5759e3, 6777e3, 6385e3, 6306e3]
 DURABLE_GBS = [0.29, 0.34, 0.38, 0.64, 1.05, 1.53, 1.81, 2.08, 2.26, 2.45, 2.34, 2.09]  # bytes written, one record per commit
 BATCH10_GBS = [0.61, 0.75, 1.17, 1.71, 2.59, 3.52, 4.06, 4.91, 6.14, 7.20, 6.76, 6.67]  # bytes written, ten records per commit
@@ -91,8 +95,12 @@ def marker(shape, x, y, cls):
             f'L{x:.1f},{y + 5:.1f} L{x - 5:.1f},{y:.1f} Z"/>')
 
 
-def panel(x0, y0, w, h, title, subtitle, series, unit, refs=(), threads=THREADS):
-    """series: (name, values, class, marker). refs: (value, label) lines."""
+def panel(x0, y0, w, h, title, subtitle, series, unit, refs=(), threads=THREADS,
+          mid_label=None):
+    """series: (name, values, class, marker). refs: (value, label) lines.
+    A series that stops early is labelled right of its last point, or, with
+    mid_label "above" or "below", by its middle point, where another line
+    ends beside it."""
     out = [f'<text class="t1" x="{x0}" y="{y0 - 34}" font-size="15" font-weight="600">{title}</text>',
            f'<text class="t2" x="{x0}" y="{y0 - 16}" font-size="12">{subtitle}</text>']
     top = nice_max(max([max(x for x in v if x is not None) for _, v, _, _ in series] +
@@ -122,8 +130,7 @@ def panel(x0, y0, w, h, title, subtitle, series, unit, refs=(), threads=THREADS)
         out.append(f'<polyline class="ln {cls.replace("s", "l")}" points="{pts}" stroke-width="2" stroke-linejoin="round"/>')
         out += [marker(shape, x, y(v), cls) for x, v in known]
     if len(series) > 1:
-        # End labels, pushed at least 15px apart so they never overlap. A
-        # series that stops early is labelled right of its last point.
+        # End labels, pushed at least 15px apart so they never overlap.
         full = [(name, vals) for name, vals, _, _ in series if vals[-1] is not None]
         ends = sorted((y(vals[-1]), name) for name, vals in full)
         last = -1e9
@@ -133,9 +140,16 @@ def panel(x0, y0, w, h, title, subtitle, series, unit, refs=(), threads=THREADS)
             out.append(f'<text class="t1" x="{xs[-1] + 10:.1f}" y="{ly + 4:.1f}" font-size="12">{name}</text>')
         for name, vals, _, _ in series:
             if vals[-1] is None:
-                i = max(k for k, v in enumerate(vals) if v is not None)
-                out.append(f'<text class="t1" x="{xs[i] + 10:.1f}" y="{y(vals[i]) + 4:.1f}" '
-                           f'font-size="12">{name}</text>')
+                known = [k for k, v in enumerate(vals) if v is not None]
+                if mid_label:
+                    i = known[len(known) // 2 - 1]
+                    dy = -12 if mid_label == "above" else 20
+                    out.append(f'<text class="t1" x="{xs[i]:.1f}" y="{y(vals[i]) + dy:.1f}" '
+                               f'font-size="12" text-anchor="middle">{name}</text>')
+                else:
+                    i = known[-1]
+                    out.append(f'<text class="t1" x="{xs[i] + 10:.1f}" y="{y(vals[i]) + 4:.1f}" '
+                               f'font-size="12">{name}</text>')
     return out
 
 
@@ -235,17 +249,22 @@ def main():
     b1 = ("batch 1", "s1", "circle")
     b10 = ("batch 10", "s2", "square")
     asy = ("async", "s3", "diamond")
+    cbk = ("callbacks", "s4", "triangle")
 
     def ser(spec, vals):
         return (spec[0], vals, spec[1], spec[2])
 
-    body = panel(70, 100, 330, 210, "Durable appends per second", "1 KiB records, each commit waits for durability",
-                 [ser(b10, BATCH10_APS), ser(b1, DURABLE_APS)], "count",
-                 [(FIO_SYNC_4K_IOPS, "device limit: 155k synced 4 KiB writes/s (fio)")])
+    body = panel(70, 100, 330, 210, "Durable appends per second",
+                 "1 KiB records; callbacks: batch 1, 64 commits in flight per thread",
+                 [ser(b10, BATCH10_APS), ser(b1, DURABLE_APS), ser(cbk, CALLBACK_APS)], "count",
+                 [(FIO_SYNC_4K_IOPS, "device limit: 155k synced 4 KiB writes/s (fio)")],
+                 mid_label="above")
     body += panel(560, 100, 330, 210, "Bytes written per second (GB/s)", "the same runs, and async appends",
-                  [ser(asy, ASYNC_GBS), ser(b10, BATCH10_GBS), ser(b1, DURABLE_GBS)], "",
-                  [(FIO_DSYNC_1M_GBS, "device limit: 8.3 GB/s of O_DSYNC writes (fio)")])
-    body += legend(640, 30, [ser(b1, []), ser(b10, []), ser(asy, [])])
+                  [ser(asy, ASYNC_GBS), ser(b10, BATCH10_GBS), ser(b1, DURABLE_GBS),
+                   ser(cbk, CALLBACK_GBS)], "",
+                  [(FIO_DSYNC_1M_GBS, "device limit: 8.3 GB/s of O_DSYNC writes (fio)")],
+                  mid_label="below")
+    body += legend(560, 30, [ser(b1, []), ser(b10, []), ser(asy, []), ser(cbk, [])])
     open("docs/throughput.svg", "w").write(
         svg(980, 380, body, "Durable appends per second, and bytes written per second against the device limit, by writer threads"))
 

@@ -128,6 +128,11 @@ each commit instead reaches 0.62M commits/s: it never opens the batch
 window, so each commit waits out `MinFlushInterval`, and every registration
 takes one shared mutex.
 
+Callback commits write more bytes than they carry: 1.80 GB/s for 0.99 GB/s
+of records at 1 thread, 3.36 GB/s for 3.20 GB/s at 32. Each callback opens
+its chunk's batch window, so chunks are written small, and every write is
+padded to a 4 KiB block.
+
 ## Choose the number of flushers
 
 Each flusher keeps one chunk write in flight, and a durable commit waits for

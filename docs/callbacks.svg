@@ -1,0 +1,106 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 980 380" width="980" height="380" role="img" aria-label="Commit latency and CPU cores against commits per second, for blocking threads and for commit callbacks">
+<style>
+.bg{fill:#fcfcfb}.t1{fill:#0b0b0b}.t2{fill:#52514e}.mu{fill:#898781}
+.grid{stroke:#e4e3df}.axis{stroke:#898781}.ref{stroke:#52514e}
+.s1{fill:#2a78d6}.s2{fill:#eb6834}.s3{fill:#1baf7a}.s4{fill:#eda100}
+.l1{stroke:#2a78d6}.l2{stroke:#eb6834}.l3{stroke:#1baf7a}.l4{stroke:#eda100}.ln{fill:none}
+@media (prefers-color-scheme:dark){
+.bg{fill:#1a1a19}.t1{fill:#f0efec}.t2{fill:#c3c2b7}.grid{stroke:#383835}.ref{stroke:#c3c2b7}
+.s1{fill:#3987e5}.s2{fill:#d95926}.s3{fill:#199e70}.s4{fill:#c98500}
+.l1{stroke:#3987e5}.l2{stroke:#d95926}.l3{stroke:#199e70}.l4{stroke:#c98500}}
+text{font-family:-apple-system,"Segoe UI",Helvetica,Arial,sans-serif}
+</style>
+<rect class="bg" width="980" height="380" rx="8"/>
+<text class="t1" x="70" y="66" font-size="15" font-weight="600">Commit latency, p50 (µs)</text>
+<text class="t2" x="70" y="84" font-size="12">1 KiB records, one per commit; labels are threads</text>
+<line class="grid" x1="70" x2="400" y1="310.0" y2="310.0" stroke-width="1"/>
+<text class="mu" x="62" y="314.0" font-size="11" text-anchor="end">0</text>
+<text class="mu" x="70.0" y="328" font-size="11" text-anchor="middle">0</text>
+<line class="grid" x1="70" x2="400" y1="268.0" y2="268.0" stroke-width="1"/>
+<text class="mu" x="62" y="272.0" font-size="11" text-anchor="end">50</text>
+<text class="mu" x="136.0" y="328" font-size="11" text-anchor="middle">500k</text>
+<line class="grid" x1="70" x2="400" y1="226.0" y2="226.0" stroke-width="1"/>
+<text class="mu" x="62" y="230.0" font-size="11" text-anchor="end">100</text>
+<text class="mu" x="202.0" y="328" font-size="11" text-anchor="middle">1M</text>
+<line class="grid" x1="70" x2="400" y1="184.0" y2="184.0" stroke-width="1"/>
+<text class="mu" x="62" y="188.0" font-size="11" text-anchor="end">150</text>
+<text class="mu" x="268.0" y="328" font-size="11" text-anchor="middle">1.5M</text>
+<line class="grid" x1="70" x2="400" y1="142.0" y2="142.0" stroke-width="1"/>
+<text class="mu" x="62" y="146.0" font-size="11" text-anchor="end">200</text>
+<text class="mu" x="334.0" y="328" font-size="11" text-anchor="middle">2M</text>
+<line class="grid" x1="70" x2="400" y1="100.0" y2="100.0" stroke-width="1"/>
+<text class="mu" x="62" y="104.0" font-size="11" text-anchor="end">250</text>
+<text class="mu" x="400.0" y="328" font-size="11" text-anchor="middle">2.5M</text>
+<line class="axis" x1="70" x2="400" y1="310" y2="310" stroke-width="1"/>
+<text class="t2" x="235.0" y="348" font-size="12" text-anchor="middle">durable commits per second</text>
+<polyline class="ln l1" points="79.4,299.1 81.1,290.7 91.9,290.7 111.1,289.8 141.8,287.3 179.7,279.8 223.6,266.3 279.9,247.0 322.5,208.4 358.8,135.3" stroke-width="2" stroke-linejoin="round"/>
+<circle class="s1" cx="79.4" cy="299.1" r="4"/>
+<circle class="s1" cx="81.1" cy="290.7" r="4"/>
+<circle class="s1" cx="91.9" cy="290.7" r="4"/>
+<circle class="s1" cx="111.1" cy="289.8" r="4"/>
+<text class="mu" x="103.1" y="285.8" font-size="10" text-anchor="end">8</text>
+<circle class="s1" cx="141.8" cy="287.3" r="4"/>
+<circle class="s1" cx="179.7" cy="279.8" r="4"/>
+<text class="mu" x="171.7" y="275.8" font-size="10" text-anchor="end">32</text>
+<circle class="s1" cx="223.6" cy="266.3" r="4"/>
+<circle class="s1" cx="279.9" cy="247.0" r="4"/>
+<text class="mu" x="271.9" y="243.0" font-size="10" text-anchor="end">128</text>
+<circle class="s1" cx="322.5" cy="208.4" r="4"/>
+<circle class="s1" cx="358.8" cy="135.3" r="4"/>
+<text class="mu" x="350.8" y="131.3" font-size="10" text-anchor="end">512</text>
+<polyline class="ln l4" points="183.8,284.0 283.2,268.8 359.9,232.7" stroke-width="2" stroke-linejoin="round"/>
+<path class="s4" d="M183.8,279.0 L188.8,288.0 L178.8,288.0 Z"/>
+<text class="mu" x="183.8" y="301.0" font-size="10" text-anchor="middle">1</text>
+<path class="s4" d="M283.2,263.8 L288.2,272.8 L278.2,272.8 Z"/>
+<text class="mu" x="283.2" y="285.8" font-size="10" text-anchor="middle">2</text>
+<path class="s4" d="M359.9,227.7 L364.9,236.7 L354.9,236.7 Z"/>
+<text class="mu" x="359.9" y="249.7" font-size="10" text-anchor="middle">4</text>
+<text class="t1" x="560" y="66" font-size="15" font-weight="600">CPU cores used</text>
+<text class="t2" x="560" y="84" font-size="12">the same runs</text>
+<line class="grid" x1="560" x2="890" y1="310.0" y2="310.0" stroke-width="1"/>
+<text class="mu" x="552" y="314.0" font-size="11" text-anchor="end">0</text>
+<text class="mu" x="560.0" y="328" font-size="11" text-anchor="middle">0</text>
+<line class="grid" x1="560" x2="890" y1="268.0" y2="268.0" stroke-width="1"/>
+<text class="mu" x="552" y="272.0" font-size="11" text-anchor="end">5</text>
+<text class="mu" x="626.0" y="328" font-size="11" text-anchor="middle">500k</text>
+<line class="grid" x1="560" x2="890" y1="226.0" y2="226.0" stroke-width="1"/>
+<text class="mu" x="552" y="230.0" font-size="11" text-anchor="end">10</text>
+<text class="mu" x="692.0" y="328" font-size="11" text-anchor="middle">1M</text>
+<line class="grid" x1="560" x2="890" y1="184.0" y2="184.0" stroke-width="1"/>
+<text class="mu" x="552" y="188.0" font-size="11" text-anchor="end">15</text>
+<text class="mu" x="758.0" y="328" font-size="11" text-anchor="middle">1.5M</text>
+<line class="grid" x1="560" x2="890" y1="142.0" y2="142.0" stroke-width="1"/>
+<text class="mu" x="552" y="146.0" font-size="11" text-anchor="end">20</text>
+<text class="mu" x="824.0" y="328" font-size="11" text-anchor="middle">2M</text>
+<line class="grid" x1="560" x2="890" y1="100.0" y2="100.0" stroke-width="1"/>
+<text class="mu" x="552" y="104.0" font-size="11" text-anchor="end">25</text>
+<text class="mu" x="890.0" y="328" font-size="11" text-anchor="middle">2.5M</text>
+<line class="axis" x1="560" x2="890" y1="310" y2="310" stroke-width="1"/>
+<text class="t2" x="725.0" y="348" font-size="12" text-anchor="middle">durable commits per second</text>
+<polyline class="ln l1" points="569.4,302.5 571.1,296.4 581.9,291.9 601.1,278.5 631.8,254.7 669.7,216.5 713.6,182.9 769.9,160.9 812.5,149.1 848.8,157.2" stroke-width="2" stroke-linejoin="round"/>
+<circle class="s1" cx="569.4" cy="302.5" r="4"/>
+<circle class="s1" cx="571.1" cy="296.4" r="4"/>
+<circle class="s1" cx="581.9" cy="291.9" r="4"/>
+<circle class="s1" cx="601.1" cy="278.5" r="4"/>
+<text class="mu" x="593.1" y="274.5" font-size="10" text-anchor="end">8</text>
+<circle class="s1" cx="631.8" cy="254.7" r="4"/>
+<circle class="s1" cx="669.7" cy="216.5" r="4"/>
+<text class="mu" x="661.7" y="212.5" font-size="10" text-anchor="end">32</text>
+<circle class="s1" cx="713.6" cy="182.9" r="4"/>
+<circle class="s1" cx="769.9" cy="160.9" r="4"/>
+<text class="mu" x="761.9" y="156.9" font-size="10" text-anchor="end">128</text>
+<circle class="s1" cx="812.5" cy="149.1" r="4"/>
+<circle class="s1" cx="848.8" cy="157.2" r="4"/>
+<text class="mu" x="840.8" y="153.2" font-size="10" text-anchor="end">512</text>
+<polyline class="ln l4" points="673.8,245.2 773.2,242.1 849.9,242.0" stroke-width="2" stroke-linejoin="round"/>
+<path class="s4" d="M673.8,240.2 L678.8,249.2 L668.8,249.2 Z"/>
+<text class="mu" x="673.8" y="262.2" font-size="10" text-anchor="middle">1</text>
+<path class="s4" d="M773.2,237.1 L778.2,246.1 L768.2,246.1 Z"/>
+<text class="mu" x="773.2" y="259.1" font-size="10" text-anchor="middle">2</text>
+<path class="s4" d="M849.9,237.0 L854.9,246.0 L844.9,246.0 Z"/>
+<text class="mu" x="849.9" y="259.0" font-size="10" text-anchor="middle">4</text>
+<circle class="s1" cx="70.0" cy="30.0" r="4"/>
+<text class="t2" x="80" y="34" font-size="12">blocking: one thread per commit</text>
+<path class="s4" d="M311.0,25.0 L316.0,34.0 L306.0,34.0 Z"/>
+<text class="t2" x="321" y="34" font-size="12">callbacks: 64 commits in flight per thread</text>
+</svg>

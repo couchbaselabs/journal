@@ -1,6 +1,6 @@
 # Copyright 2026 Couchbase, Inc.
 # SPDX-License-Identifier: Apache-2.0
-"""Writes docs/throughput.svg, docs/latency.svg and docs/cpu.svg from the 1 KiB sweep and
+"""Writes docs/throughput.svg, latency.svg, cpu.svg and callbacks.svg from the 1 KiB sweep and
 the fio device limit in BENCHMARKS.md (16 flushers, 32 chunks, pinned to
 NUMA node 1).
 Run from the repository root: python3 tools/bench_charts.py"""
@@ -36,6 +36,15 @@ CPU_US = {  # CPU microseconds per append
     "batch 10": [1.8, 2.3, 1.8, 1.6, 1.7, 2.0, 2.0, 2.1, 2.1, 2.1, 2.2, 2.5],
     "async": [0.5, 0.7, 0.9, 1.0, 1.5, 2.7, 3.1, 3.2, 3.2, 3.3, 3.5, 3.9],
 }
+# One record per commit: (writers, commits/s, p50 µs, cores). Blocking:
+# WaitDurable per commit. Callbacks: Append callbacks, 64 in flight each.
+BLOCKING = [(1, 71e3, 13, 0.89), (2, 84e3, 23, 1.62), (4, 166e3, 23, 2.15),
+            (8, 311e3, 24, 3.75), (16, 544e3, 27, 6.58), (32, 831e3, 36, 11.13),
+            (64, 1164e3, 52, 15.13), (128, 1590e3, 75, 17.75),
+            (256, 1913e3, 121, 19.16), (512, 2188e3, 208, 18.19)]
+CALLBACKS = [(1, 862e3, 31, 7.71), (2, 1615e3, 49, 8.08), (4, 2196e3, 92, 8.10)]
+# Each line stops at its peak: more threads past it add only latency.
+BLOCKING_LABELS = {8, 32, 128, 512}
 NUM_CPUS = 40  # logical CPUs the benchmark may run on
 FIO_DSYNC_1M_GBS = 8.31  # 1 MiB O_DSYNC writes, 16 jobs
 FIO_SYNC_4K_IOPS = 155e3  # 4 KiB synced writes, 64 jobs
@@ -130,6 +139,60 @@ def panel(x0, y0, w, h, title, subtitle, series, unit, refs=(), threads=THREADS)
     return out
 
 
+def xy_panel(x0, y0, w, h, title, subtitle, series, col, xmax, ymax):
+    """series: (name, points, class, marker); points are BLOCKING-shaped
+    tuples, x is commits/s and y is point[col]. Each point is labelled with
+    its writer count."""
+    out = [f'<text class="t1" x="{x0}" y="{y0 - 34}" font-size="15" font-weight="600">{title}</text>',
+           f'<text class="t2" x="{x0}" y="{y0 - 16}" font-size="12">{subtitle}</text>']
+
+    def X(v):
+        return x0 + w * v / xmax
+
+    def Y(v):
+        return y0 + h - h * v / ymax
+
+    for k in range(6):
+        v = ymax * k / 5
+        out.append(f'<line class="grid" x1="{x0}" x2="{x0 + w}" y1="{Y(v):.1f}" y2="{Y(v):.1f}" stroke-width="1"/>')
+        out.append(f'<text class="mu" x="{x0 - 8}" y="{Y(v) + 4:.1f}" font-size="11" text-anchor="end">{v:g}</text>')
+        xv = xmax * k / 5
+        out.append(f'<text class="mu" x="{X(xv):.1f}" y="{y0 + h + 18}" font-size="11" '
+                   f'text-anchor="middle">{fmt(xv, "count")}</text>')
+    out.append(f'<line class="axis" x1="{x0}" x2="{x0 + w}" y1="{y0 + h}" y2="{y0 + h}" stroke-width="1"/>')
+    out.append(f'<text class="t2" x="{x0 + w / 2}" y="{y0 + h + 38}" font-size="12" '
+               f'text-anchor="middle">durable commits per second</text>')
+    for name, pts, cls, shape in series:
+        line = " ".join(f"{X(p[1]):.1f},{Y(p[col]):.1f}" for p in pts)
+        out.append(f'<polyline class="ln {cls.replace("s", "l")}" points="{line}" stroke-width="2" stroke-linejoin="round"/>')
+        above = pts is CALLBACKS  # labelled below
+        for p in pts:
+            out.append(marker(shape, X(p[1]), Y(p[col]), cls))
+            # Callbacks run below the blocking line: label them under their
+            # points, and blocking points to their left.
+            if above:
+                out.append(f'<text class="mu" x="{X(p[1]):.1f}" y="{Y(p[col]) + 17:.1f}" '
+                           f'font-size="10" text-anchor="middle">{p[0]}</text>')
+            elif p[0] in BLOCKING_LABELS:
+                out.append(f'<text class="mu" x="{X(p[1]) - 8:.1f}" y="{Y(p[col]) - 4:.1f}" '
+                           f'font-size="10" text-anchor="end">{p[0]}</text>')
+    return out
+
+
+def callbacks_chart():
+    blk = ("blocking: one thread per commit", BLOCKING, "s1", "circle")
+    cbk = ("callbacks: 64 commits in flight per thread", CALLBACKS, "s4", "triangle")
+    body = xy_panel(70, 100, 330, 210, "Commit latency, p50 (µs)",
+                    "1 KiB records, one per commit; labels are threads",
+                    [blk, cbk], 2, 2.5e6, 250)
+    body += xy_panel(560, 100, 330, 210, "CPU cores used", "the same runs",
+                     [blk, cbk], 3, 2.5e6, 25)
+    body += legend(70, 30, [blk, cbk])
+    open("docs/callbacks.svg", "w").write(
+        svg(980, 380, body, "Commit latency and CPU cores against commits per second, "
+            "for blocking threads and for commit callbacks"))
+
+
 def legend(x, y, series):
     out = []
     for name, _, cls, shape in series:
@@ -195,3 +258,4 @@ def cpu_chart():
 if __name__ == "__main__":
     main()
     cpu_chart()
+    callbacks_chart()

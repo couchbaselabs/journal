@@ -18,6 +18,8 @@ what `fio` writes to the drives without syncing.
 
 ![Durable appends per second, blocking and with commit callbacks, and bytes written per second against the device limit, by writer threads](docs/throughput.svg)
 
+![Commit latency and CPU cores against commits per second, for blocking threads and for commit callbacks](docs/callbacks.svg)
+
 ![Durable commit latency at p50, p99 and p99.9 with one and ten records per commit, by writer threads](docs/latency.svg)
 
 ![CPU cores used and CPU microseconds per append, by writer threads](docs/cpu.svg)

@@ -99,10 +99,10 @@ the on-disk format, recovery, and retention.
 |---|---|
 | `journal/` | The library. `journal.h` is the only public header. |
 | `journal/tests/` | Unit tests, the crash test, and the stress test. |
+| `journal/util/` | `Status`, `Slice`, and the file IO layer. |
 | `tools/journal_bench.cc` | The benchmark: N writer threads over M streams. |
 | `tools/journal_sweep.sh` | Runs `journal_bench` from 1 to 128 threads, durable and async. |
 | `tools/bench_charts.py` | Draws the charts in `docs/` from the sweep results. |
-| `util/` | `Status`, `Slice`, and the file IO layer. |
 
 ## Build and test
 

@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "test_file.h"
-#include "util/file/directory.h"
-#include "util/file/file_impl.h"
+#include "journal/util/file/directory.h"
+#include "journal/util/file/file_impl.h"
 #include <vector>
 
 namespace journal {

@@ -8,7 +8,7 @@
 
 #include "journal/format.h"
 #include "journal/journal.h"
-#include "util/file/test_file.h"
+#include "journal/util/file/test_file.h"
 
 #include <gtest/gtest.h>
 #include <unistd.h>

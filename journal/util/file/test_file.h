@@ -4,8 +4,8 @@
 #pragma once
 
 #include "file_impl.h"
-#include "util/file.h"
-#include "util/status.h"
+#include "journal/util/file.h"
+#include "journal/util/status.h"
 #include <functional>
 #include <memory>
 #include <mutex>

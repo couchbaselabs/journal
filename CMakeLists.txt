@@ -4,15 +4,67 @@
 cmake_minimum_required(VERSION 3.20)
 project(journal CXX)
 
-set(CMAKE_CXX_STANDARD 20)
-set(CMAKE_CXX_STANDARD_REQUIRED ON)
-set(CMAKE_CXX_EXTENSIONS OFF)
-if(NOT CMAKE_BUILD_TYPE)
-    set(CMAKE_BUILD_TYPE RelWithDebInfo)
+# Added to another project (add_subdirectory or FetchContent), only the
+# library is built, with that project's settings.
+if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
+    set(JOURNAL_TOP_LEVEL ON)
+else()
+    set(JOURNAL_TOP_LEVEL OFF)
 endif()
-add_compile_options(-Wall -Werror)
+
+if(JOURNAL_TOP_LEVEL)
+    set(CMAKE_CXX_STANDARD 20)
+    set(CMAKE_CXX_STANDARD_REQUIRED ON)
+    set(CMAKE_CXX_EXTENSIONS OFF)
+    if(NOT CMAKE_BUILD_TYPE)
+        set(CMAKE_BUILD_TYPE RelWithDebInfo)
+    endif()
+    add_compile_options(-Wall -Werror)
+endif()
 
 find_package(Threads REQUIRED)
+
+# Couchbase platform's CRC-32C (three-lane hardware path). Inside a Couchbase
+# build, link its platform target; standalone, compile those sources from
+# WAL_CB_ROOT, with the folly and gsl headers they include.
+if(TARGET platform)
+    add_library(journal_crc32c INTERFACE)
+    target_link_libraries(journal_crc32c INTERFACE platform)
+else()
+    set(WAL_CB_ROOT "$ENV{HOME}/cbdev" CACHE PATH "Couchbase source checkout")
+    set(WAL_PLATFORM_SRC ${WAL_CB_ROOT}/platform/src)
+    add_library(journal_crc32c STATIC
+        ${WAL_PLATFORM_SRC}/crc32c.cc
+        ${WAL_PLATFORM_SRC}/crc32c_hw_accel.cc)
+    target_include_directories(journal_crc32c PUBLIC
+        ${WAL_CB_ROOT}/platform/include
+        ${WAL_CB_ROOT}/build/tlm/deps/folly.exploded/include
+        ${WAL_CB_ROOT}/third_party/gsl-lite/include)
+    target_include_directories(journal_crc32c PRIVATE ${WAL_PLATFORM_SRC})
+    if(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
+        target_compile_options(journal_crc32c PRIVATE -msse4.2)
+    endif()
+endif()
+
+# The repository root is the include root: sources include "journal/journal.h"
+# and "journal/util/status.h".
+add_library(journal STATIC
+    journal/util/common.cc
+    journal/util/file/directory.cc
+    journal/util/file/file_impl_default.cc
+    journal/util/file/file_impl_linux.cc
+    journal/util/file/file_system.cc
+    journal/util/status.cc
+    journal/chunk_ring.cc
+    journal/format.cc
+    journal/log_directory.cc
+    journal/journal.cc)
+target_include_directories(journal PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+target_link_libraries(journal PUBLIC Threads::Threads journal_crc32c)
+
+if(NOT JOURNAL_TOP_LEVEL)
+    return()
+endif()
 
 include(FetchContent)
 FetchContent_Declare(
@@ -26,40 +78,8 @@ FetchContent_MakeAvailable(googletest)
 include(GoogleTest)
 enable_testing()
 
-# The repository root is the include root: sources include "util/status.h"
-# and "journal/format.h".
-# Couchbase platform's CRC-32C (three-lane hardware path) and the folly and
-# gsl headers it includes. Override WAL_CB_ROOT for a different checkout.
-set(WAL_CB_ROOT "$ENV{HOME}/cbdev" CACHE PATH "Couchbase source checkout")
-set(WAL_PLATFORM_SRC ${WAL_CB_ROOT}/platform/src)
-add_library(wal_platform_crc32c STATIC
-    ${WAL_PLATFORM_SRC}/crc32c.cc
-    ${WAL_PLATFORM_SRC}/crc32c_hw_accel.cc)
-target_include_directories(wal_platform_crc32c PUBLIC
-    ${WAL_CB_ROOT}/platform/include
-    ${WAL_CB_ROOT}/build/tlm/deps/folly.exploded/include
-    ${WAL_CB_ROOT}/third_party/gsl-lite/include)
-target_include_directories(wal_platform_crc32c PRIVATE ${WAL_PLATFORM_SRC})
-if(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
-    target_compile_options(wal_platform_crc32c PRIVATE -msse4.2)
-endif()
-
-add_library(journal STATIC
-    util/common.cc
-    util/file/directory.cc
-    util/file/file_impl_default.cc
-    util/file/file_impl_linux.cc
-    util/file/file_system.cc
-    util/status.cc
-    journal/chunk_ring.cc
-    journal/format.cc
-    journal/log_directory.cc
-    journal/journal.cc)
-target_include_directories(journal PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
-target_link_libraries(journal PUBLIC Threads::Threads wal_platform_crc32c)
-
 # Fault-injecting FileSystem for tests only; never linked into the library.
-add_library(journal_testutil STATIC util/file/test_file.cc)
+add_library(journal_testutil STATIC journal/util/file/test_file.cc)
 target_link_libraries(journal_testutil PUBLIC journal)
 
 function(add_journal_test name source)

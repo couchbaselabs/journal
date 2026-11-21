@@ -1,9 +1,9 @@
 // Copyright 2026 Couchbase, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
-#include "util/file.h"
-#include "util/status.h"
-#include "util/file/file_impl.h"
+#include "journal/util/file.h"
+#include "journal/util/status.h"
+#include "journal/util/file/file_impl.h"
 
 #include <gtest/gtest.h>
 #include <unistd.h>

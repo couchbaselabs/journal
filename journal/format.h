@@ -5,8 +5,8 @@
 // scanner derive placement and validity from here and nowhere else.
 #pragma once
 
-#include "util/slice.h"
-#include "util/status.h"
+#include "journal/util/slice.h"
+#include "journal/util/status.h"
 #include "journal/journal.h"
 
 #include <cstddef>

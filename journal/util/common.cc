@@ -1,7 +1,7 @@
 // Copyright 2018 Couchbase, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
-#include "util/status.h"
+#include "journal/util/status.h"
 #include <sstream>
 
 namespace journal {

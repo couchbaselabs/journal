@@ -7,9 +7,9 @@
 // byte below x is on disk. This is the only public header under journal/.
 #pragma once
 
-#include "util/file.h"
-#include "util/slice.h"
-#include "util/status.h"
+#include "journal/util/file.h"
+#include "journal/util/slice.h"
+#include "journal/util/status.h"
 
 #include <chrono>
 #include <cstdint>

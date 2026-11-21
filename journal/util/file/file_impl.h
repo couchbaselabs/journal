@@ -3,9 +3,9 @@
 
 #pragma once
 
-#include "util/file.h"
-#include "util/status.h"
-#include "util/macros.h"
+#include "journal/util/file.h"
+#include "journal/util/status.h"
+#include "journal/util/macros.h"
 #include <cstring>
 #include <functional>
 #include <memory>

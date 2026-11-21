@@ -1,27 +1,28 @@
 # Copyright 2026 Couchbase, Inc.
 # SPDX-License-Identifier: Apache-2.0
 """Writes docs/throughput.svg and docs/latency.svg from the 1 KiB sweep and
-the fio device limit in BENCHMARKS.md (16 flushers, 32 chunks).
+the fio device limit in BENCHMARKS.md (16 flushers, 32 chunks, pinned to
+one NUMA node).
 Run from the repository root: python3 tools/bench_charts.py"""
 
 import math
 
 THREADS = [1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 2048]
 LAT_THREADS = THREADS[:8]  # latency past 128 writers is queueing, so stop there
-DURABLE_APS = [73e3, 73e3, 142e3, 267e3, 480e3, 798e3, 1249e3, 1744e3, 2078e3, 2226e3, 2141e3, 1901e3]
-BATCH10_APS = [486e3, 582e3, 974e3, 1468e3, 2177e3, 2901e3, 3576e3, 4423e3, 5438e3, 5991e3, 5547e3, 5611e3]
-DURABLE_GBS = [0.30, 0.29, 0.33, 0.52, 0.84, 1.26, 1.77, 2.24, 2.45, 2.49, 2.33, 2.04]  # bytes written, one record per commit
-BATCH10_GBS = [0.60, 0.72, 1.18, 1.66, 2.45, 3.25, 3.93, 4.77, 5.80, 6.36, 5.88, 5.94]  # bytes written, ten records per commit
-ASYNC_GBS = [3.33, 3.42, 3.20, 4.99, 7.15, 7.88, 7.69, 7.84, 7.53, 6.95, 6.00, 6.51]  # bytes written, appends never wait
+DURABLE_APS = [72e3, 84e3, 163e3, 306e3, 540e3, 841e3, 1177e3, 1548e3, 2003e3, 2181e3, 2174e3, 1961e3]
+BATCH10_APS = [482e3, 618e3, 970e3, 1483e3, 2280e3, 3060e3, 3720e3, 4589e3, 5840e3, 6760e3, 6406e3, 6434e3]
+DURABLE_GBS = [0.30, 0.34, 0.37, 0.62, 1.04, 1.57, 1.84, 2.03, 2.37, 2.44, 2.37, 2.11]  # bytes written, one record per commit
+BATCH10_GBS = [0.59, 0.76, 1.18, 1.67, 2.55, 3.45, 4.09, 4.95, 6.23, 7.18, 6.79, 6.80]  # bytes written, ten records per commit
+ASYNC_GBS = [3.40, 3.43, 4.84, 7.90, 7.88, 7.92, 7.75, 8.20, 8.15, 8.09, 7.94, 7.79]  # bytes written, appends never wait
 LATENCY_US = {  # durable commit latency, one record per commit
-    "p50": [12, 25, 27, 28, 31, 37, 48, 67],
-    "p99": [25, 65, 44, 48, 63, 80, 110, 169],
-    "p99.9": [65, 90, 88, 93, 110, 121, 143, 236],
+    "p50": [13, 23, 23, 25, 27, 35, 51, 76],
+    "p99": [25, 38, 39, 45, 51, 68, 110, 181],
+    "p99.9": [80, 83, 85, 93, 100, 118, 145, 247],
 }
 BATCH10_LATENCY_US = {  # durable commit latency, ten records per commit
-    "p50": [19, 32, 39, 52, 70, 109, 180, 275],
-    "p99": [32, 73, 70, 107, 134, 177, 292, 547],
-    "p99.9": [92, 101, 112, 152, 177, 227, 365, 706],
+    "p50": [19, 30, 39, 50, 68, 105, 173, 267],
+    "p99": [30, 49, 83, 118, 118, 153, 297, 510],
+    "p99.9": [88, 92, 121, 162, 158, 183, 355, 704],
 }
 FIO_DSYNC_1M_GBS = 8.31  # 1 MiB O_DSYNC writes, 16 jobs
 FIO_SYNC_4K_IOPS = 155e3  # 4 KiB synced writes, 64 jobs

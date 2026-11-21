@@ -35,36 +35,36 @@ text{font-family:-apple-system,"Segoe UI",Helvetica,Arial,sans-serif}
 <text class="mu" x="352.9" y="328" font-size="11" text-anchor="middle">64</text>
 <text class="mu" x="400.0" y="328" font-size="11" text-anchor="middle">128</text>
 <text class="t2" x="235.0" y="348" font-size="12" text-anchor="middle">writer threads</text>
-<polyline class="ln l1" points="70.0,299.9 117.1,289.0 164.3,287.3 211.4,286.5 258.6,284.0 305.7,278.9 352.9,269.7 400.0,253.7" stroke-width="2" stroke-linejoin="round"/>
-<circle class="s1" cx="70.0" cy="299.9" r="4"/>
-<circle class="s1" cx="117.1" cy="289.0" r="4"/>
-<circle class="s1" cx="164.3" cy="287.3" r="4"/>
-<circle class="s1" cx="211.4" cy="286.5" r="4"/>
-<circle class="s1" cx="258.6" cy="284.0" r="4"/>
-<circle class="s1" cx="305.7" cy="278.9" r="4"/>
-<circle class="s1" cx="352.9" cy="269.7" r="4"/>
-<circle class="s1" cx="400.0" cy="253.7" r="4"/>
-<polyline class="ln l2" points="70.0,289.0 117.1,255.4 164.3,273.0 211.4,269.7 258.6,257.1 305.7,242.8 352.9,217.6 400.0,168.0" stroke-width="2" stroke-linejoin="round"/>
+<polyline class="ln l1" points="70.0,299.1 117.1,290.7 164.3,290.7 211.4,289.0 258.6,287.3 305.7,280.6 352.9,267.2 400.0,246.2" stroke-width="2" stroke-linejoin="round"/>
+<circle class="s1" cx="70.0" cy="299.1" r="4"/>
+<circle class="s1" cx="117.1" cy="290.7" r="4"/>
+<circle class="s1" cx="164.3" cy="290.7" r="4"/>
+<circle class="s1" cx="211.4" cy="289.0" r="4"/>
+<circle class="s1" cx="258.6" cy="287.3" r="4"/>
+<circle class="s1" cx="305.7" cy="280.6" r="4"/>
+<circle class="s1" cx="352.9" cy="267.2" r="4"/>
+<circle class="s1" cx="400.0" cy="246.2" r="4"/>
+<polyline class="ln l2" points="70.0,289.0 117.1,278.1 164.3,277.2 211.4,272.2 258.6,267.2 305.7,252.9 352.9,217.6 400.0,158.0" stroke-width="2" stroke-linejoin="round"/>
 <rect class="s2" x="66.0" y="285.0" width="8" height="8" rx="1"/>
-<rect class="s2" x="113.1" y="251.4" width="8" height="8" rx="1"/>
-<rect class="s2" x="160.3" y="269.0" width="8" height="8" rx="1"/>
-<rect class="s2" x="207.4" y="265.7" width="8" height="8" rx="1"/>
-<rect class="s2" x="254.6" y="253.1" width="8" height="8" rx="1"/>
-<rect class="s2" x="301.7" y="238.8" width="8" height="8" rx="1"/>
+<rect class="s2" x="113.1" y="274.1" width="8" height="8" rx="1"/>
+<rect class="s2" x="160.3" y="273.2" width="8" height="8" rx="1"/>
+<rect class="s2" x="207.4" y="268.2" width="8" height="8" rx="1"/>
+<rect class="s2" x="254.6" y="263.2" width="8" height="8" rx="1"/>
+<rect class="s2" x="301.7" y="248.9" width="8" height="8" rx="1"/>
 <rect class="s2" x="348.9" y="213.6" width="8" height="8" rx="1"/>
-<rect class="s2" x="396.0" y="164.0" width="8" height="8" rx="1"/>
-<polyline class="ln l3" points="70.0,255.4 117.1,234.4 164.3,236.1 211.4,231.9 258.6,217.6 305.7,208.4 352.9,189.9 400.0,111.8" stroke-width="2" stroke-linejoin="round"/>
-<path class="s3" d="M70.0,250.4 L75.0,255.4 L70.0,260.4 L65.0,255.4 Z"/>
-<path class="s3" d="M117.1,229.4 L122.1,234.4 L117.1,239.4 L112.1,234.4 Z"/>
-<path class="s3" d="M164.3,231.1 L169.3,236.1 L164.3,241.1 L159.3,236.1 Z"/>
+<rect class="s2" x="396.0" y="154.0" width="8" height="8" rx="1"/>
+<polyline class="ln l3" points="70.0,242.8 117.1,240.3 164.3,238.6 211.4,231.9 258.6,226.0 305.7,210.9 352.9,188.2 400.0,102.5" stroke-width="2" stroke-linejoin="round"/>
+<path class="s3" d="M70.0,237.8 L75.0,242.8 L70.0,247.8 L65.0,242.8 Z"/>
+<path class="s3" d="M117.1,235.3 L122.1,240.3 L117.1,245.3 L112.1,240.3 Z"/>
+<path class="s3" d="M164.3,233.6 L169.3,238.6 L164.3,243.6 L159.3,238.6 Z"/>
 <path class="s3" d="M211.4,226.9 L216.4,231.9 L211.4,236.9 L206.4,231.9 Z"/>
-<path class="s3" d="M258.6,212.6 L263.6,217.6 L258.6,222.6 L253.6,217.6 Z"/>
-<path class="s3" d="M305.7,203.4 L310.7,208.4 L305.7,213.4 L300.7,208.4 Z"/>
-<path class="s3" d="M352.9,184.9 L357.9,189.9 L352.9,194.9 L347.9,189.9 Z"/>
-<path class="s3" d="M400.0,106.8 L405.0,111.8 L400.0,116.8 L395.0,111.8 Z"/>
-<text class="t1" x="410.0" y="115.8" font-size="12">p99.9</text>
-<text class="t1" x="410.0" y="172.0" font-size="12">p99</text>
-<text class="t1" x="410.0" y="257.7" font-size="12">p50</text>
+<path class="s3" d="M258.6,221.0 L263.6,226.0 L258.6,231.0 L253.6,226.0 Z"/>
+<path class="s3" d="M305.7,205.9 L310.7,210.9 L305.7,215.9 L300.7,210.9 Z"/>
+<path class="s3" d="M352.9,183.2 L357.9,188.2 L352.9,193.2 L347.9,188.2 Z"/>
+<path class="s3" d="M400.0,97.5 L405.0,102.5 L400.0,107.5 L395.0,102.5 Z"/>
+<text class="t1" x="410.0" y="106.5" font-size="12">p99.9</text>
+<text class="t1" x="410.0" y="162.0" font-size="12">p99</text>
+<text class="t1" x="410.0" y="250.2" font-size="12">p50</text>
 <text class="t1" x="560" y="66" font-size="15" font-weight="600">Commit latency, 10 records (µs)</text>
 <text class="t2" x="560" y="84" font-size="12">1 KiB records, append to durable</text>
 <line class="grid" x1="560" x2="890" y1="310.0" y2="310.0" stroke-width="1"/>
@@ -89,36 +89,36 @@ text{font-family:-apple-system,"Segoe UI",Helvetica,Arial,sans-serif}
 <text class="mu" x="842.9" y="328" font-size="11" text-anchor="middle">64</text>
 <text class="mu" x="890.0" y="328" font-size="11" text-anchor="middle">128</text>
 <text class="t2" x="725.0" y="348" font-size="12" text-anchor="middle">writer threads</text>
-<polyline class="ln l1" points="560.0,306.0 607.1,303.3 654.3,301.8 701.4,299.1 748.6,295.3 795.7,287.1 842.9,272.2 890.0,252.2" stroke-width="2" stroke-linejoin="round"/>
+<polyline class="ln l1" points="560.0,306.0 607.1,303.7 654.3,301.8 701.4,299.5 748.6,295.7 795.7,287.9 842.9,273.7 890.0,253.9" stroke-width="2" stroke-linejoin="round"/>
 <circle class="s1" cx="560.0" cy="306.0" r="4"/>
-<circle class="s1" cx="607.1" cy="303.3" r="4"/>
+<circle class="s1" cx="607.1" cy="303.7" r="4"/>
 <circle class="s1" cx="654.3" cy="301.8" r="4"/>
-<circle class="s1" cx="701.4" cy="299.1" r="4"/>
-<circle class="s1" cx="748.6" cy="295.3" r="4"/>
-<circle class="s1" cx="795.7" cy="287.1" r="4"/>
-<circle class="s1" cx="842.9" cy="272.2" r="4"/>
-<circle class="s1" cx="890.0" cy="252.2" r="4"/>
-<polyline class="ln l2" points="560.0,303.3 607.1,294.7 654.3,295.3 701.4,287.5 748.6,281.9 795.7,272.8 842.9,248.7 890.0,195.1" stroke-width="2" stroke-linejoin="round"/>
-<rect class="s2" x="556.0" y="299.3" width="8" height="8" rx="1"/>
-<rect class="s2" x="603.1" y="290.7" width="8" height="8" rx="1"/>
-<rect class="s2" x="650.3" y="291.3" width="8" height="8" rx="1"/>
-<rect class="s2" x="697.4" y="283.5" width="8" height="8" rx="1"/>
-<rect class="s2" x="744.6" y="277.9" width="8" height="8" rx="1"/>
-<rect class="s2" x="791.7" y="268.8" width="8" height="8" rx="1"/>
-<rect class="s2" x="838.9" y="244.7" width="8" height="8" rx="1"/>
-<rect class="s2" x="886.0" y="191.1" width="8" height="8" rx="1"/>
-<polyline class="ln l3" points="560.0,290.7 607.1,288.8 654.3,286.5 701.4,278.1 748.6,272.8 795.7,262.3 842.9,233.3 890.0,161.7" stroke-width="2" stroke-linejoin="round"/>
-<path class="s3" d="M560.0,285.7 L565.0,290.7 L560.0,295.7 L555.0,290.7 Z"/>
-<path class="s3" d="M607.1,283.8 L612.1,288.8 L607.1,293.8 L602.1,288.8 Z"/>
-<path class="s3" d="M654.3,281.5 L659.3,286.5 L654.3,291.5 L649.3,286.5 Z"/>
-<path class="s3" d="M701.4,273.1 L706.4,278.1 L701.4,283.1 L696.4,278.1 Z"/>
-<path class="s3" d="M748.6,267.8 L753.6,272.8 L748.6,277.8 L743.6,272.8 Z"/>
-<path class="s3" d="M795.7,257.3 L800.7,262.3 L795.7,267.3 L790.7,262.3 Z"/>
-<path class="s3" d="M842.9,228.3 L847.9,233.3 L842.9,238.3 L837.9,233.3 Z"/>
-<path class="s3" d="M890.0,156.7 L895.0,161.7 L890.0,166.7 L885.0,161.7 Z"/>
-<text class="t1" x="900.0" y="165.7" font-size="12">p99.9</text>
-<text class="t1" x="900.0" y="199.1" font-size="12">p99</text>
-<text class="t1" x="900.0" y="256.2" font-size="12">p50</text>
+<circle class="s1" cx="701.4" cy="299.5" r="4"/>
+<circle class="s1" cx="748.6" cy="295.7" r="4"/>
+<circle class="s1" cx="795.7" cy="287.9" r="4"/>
+<circle class="s1" cx="842.9" cy="273.7" r="4"/>
+<circle class="s1" cx="890.0" cy="253.9" r="4"/>
+<polyline class="ln l2" points="560.0,303.7 607.1,299.7 654.3,292.6 701.4,285.2 748.6,285.2 795.7,277.9 842.9,247.6 890.0,202.9" stroke-width="2" stroke-linejoin="round"/>
+<rect class="s2" x="556.0" y="299.7" width="8" height="8" rx="1"/>
+<rect class="s2" x="603.1" y="295.7" width="8" height="8" rx="1"/>
+<rect class="s2" x="650.3" y="288.6" width="8" height="8" rx="1"/>
+<rect class="s2" x="697.4" y="281.2" width="8" height="8" rx="1"/>
+<rect class="s2" x="744.6" y="281.2" width="8" height="8" rx="1"/>
+<rect class="s2" x="791.7" y="273.9" width="8" height="8" rx="1"/>
+<rect class="s2" x="838.9" y="243.6" width="8" height="8" rx="1"/>
+<rect class="s2" x="886.0" y="198.9" width="8" height="8" rx="1"/>
+<polyline class="ln l3" points="560.0,291.5 607.1,290.7 654.3,284.6 701.4,276.0 748.6,276.8 795.7,271.6 842.9,235.4 890.0,162.2" stroke-width="2" stroke-linejoin="round"/>
+<path class="s3" d="M560.0,286.5 L565.0,291.5 L560.0,296.5 L555.0,291.5 Z"/>
+<path class="s3" d="M607.1,285.7 L612.1,290.7 L607.1,295.7 L602.1,290.7 Z"/>
+<path class="s3" d="M654.3,279.6 L659.3,284.6 L654.3,289.6 L649.3,284.6 Z"/>
+<path class="s3" d="M701.4,271.0 L706.4,276.0 L701.4,281.0 L696.4,276.0 Z"/>
+<path class="s3" d="M748.6,271.8 L753.6,276.8 L748.6,281.8 L743.6,276.8 Z"/>
+<path class="s3" d="M795.7,266.6 L800.7,271.6 L795.7,276.6 L790.7,271.6 Z"/>
+<path class="s3" d="M842.9,230.4 L847.9,235.4 L842.9,240.4 L837.9,235.4 Z"/>
+<path class="s3" d="M890.0,157.2 L895.0,162.2 L890.0,167.2 L885.0,162.2 Z"/>
+<text class="t1" x="900.0" y="166.2" font-size="12">p99.9</text>
+<text class="t1" x="900.0" y="206.9" font-size="12">p99</text>
+<text class="t1" x="900.0" y="257.9" font-size="12">p50</text>
 <circle class="s1" cx="760.0" cy="30.0" r="4"/>
 <text class="t2" x="770" y="34" font-size="12">p50</text>
 <rect class="s2" x="801.0" y="26.0" width="8" height="8" rx="1"/>

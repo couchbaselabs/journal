@@ -10,10 +10,10 @@ Each writer waits only for its own records, and the device sees a few large,
 aligned writes instead of one small sync per commit.
 
 On three NVMe drives that sustain 155k synced 4 KiB writes per second, Journal
-makes 1.74M 1 KiB commits per second durable, with a p99.9 latency under
-0.25 ms. With ten records per commit, it makes 4.4M records per second
-durable. When appends do not wait, it writes 7.9 GB/s, 95% of the drives'
-synced write bandwidth.
+makes 1.55M 1 KiB commits per second durable at 128 writers, with a p99.9
+latency under 0.25 ms, and up to 2.18M at 512. With ten records per commit,
+it makes up to 6.8M records per second durable. When appends do not wait,
+it writes 8.2 GB/s, 99% of the drives' synced write bandwidth.
 
 ![Durable appends per second, and bytes written per second against the device limit, by writer threads](docs/throughput.svg)
 
@@ -129,7 +129,7 @@ These results come from `journal_bench` on one host: 80 cores, Ubuntu 24.04,
 gcc 13, a Release build, and md RAID0 over three Dell P4610 NVMe drives with
 xfs. Each run used 1 KiB records, 32 streams, 8 MiB chunks, 16 flushers, and
 32 chunks, with direct IO and `O_DSYNC`. The library defaults are 4 flushers
-and 8 chunks, which reach 1.31M durable commits per second at 128 threads.
+and 8 chunks, which reach 1.41M durable commits per second at 128 threads.
 [`BENCHMARKS.md`](BENCHMARKS.md) compares flusher counts.
 
 ### Compared with the device
@@ -138,29 +138,27 @@ and 8 chunks, which reach 1.31M durable commits per second at 128 threads.
 
 | Workload | Device (fio) | Journal |
 |---|---|---|
-| Small durable writes | 155k synced 4 KiB writes/s, p50 395 µs | 1.74M durable 1 KiB commits/s, p50 67 µs |
-| Write bandwidth | 8.31 GB/s with 1 MiB synced writes | 7.9 GB/s with async 1 KiB appends |
+| Small durable writes | 155k synced 4 KiB writes/s, p50 395 µs | 1.55M durable 1 KiB commits/s, p50 76 µs |
+| Write bandwidth | 8.31 GB/s with 1 MiB synced writes | 8.2 GB/s with async 1 KiB appends |
 
 A log that synced each commit separately would stop near the device's 155k
-synced writes per second. Group commit lets the journal go 11 times past
-that, because one chunk write carries many commits: at 128 writers, about ten
+synced writes per second. Group commit lets the journal go 10 times past
+that, because one chunk write carries many commits: at 128 writers, about nine
 commits share each device write.
 
 ### Throughput and latency by threads
 
 | Threads | Durable commits/s | p50 / p99.9 (µs) | Durable appends/s, 10 per commit | Async appends/s |
 |---|---|---|---|---|
-| 1 | 73k | 12 / 65 | 486k | 3.15M |
-| 8 | 267k | 28 / 93 | 1.47M | 4.72M |
-| 32 | 798k | 37 / 121 | 2.90M | 7.47M |
-| 64 | 1.25M | 48 / 143 | 3.58M | 7.28M |
-| 128 | 1.74M | 67 / 236 | 4.42M | 7.43M |
-| 512 | 2.23M | 200 / 872 | 5.99M | 6.58M |
+| 1 | 72k | 13 / 80 | 482k | 3.21M |
+| 8 | 306k | 25 / 93 | 1.48M | 7.48M |
+| 32 | 841k | 35 / 118 | 3.06M | 7.50M |
+| 64 | 1.18M | 51 / 145 | 3.72M | 7.34M |
+| 128 | 1.55M | 76 / 247 | 4.59M | 7.77M |
+| 512 | 2.18M | 209 / 785 | 6.76M | 7.66M |
 
-Durable throughput keeps rising past 128 writers and peaks near 512: 2.23M
-commits/s with one record per commit and 6.0M appends/s (6.4 GB/s) with ten.
-Async throughput falls past 128 writers, when runnable writers outnumber the
-80 cores.
+Durable throughput keeps rising past 128 writers and peaks near 512: 2.18M
+commits/s with one record per commit and 6.8M appends/s (7.2 GB/s) with ten.
 With one record per commit, the limit is the CPU cost of putting each
 waiting writer to sleep and waking it, not the device.
 

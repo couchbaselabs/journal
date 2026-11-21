@@ -1,0 +1,110 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 980 380" width="980" height="380" role="img" aria-label="Durable commits per second and CPU cores by threads, for blocking threads and for commit callbacks">
+<style>
+.bg{fill:#fcfcfb}.t1{fill:#0b0b0b}.t2{fill:#52514e}.mu{fill:#898781}
+.grid{stroke:#e4e3df}.axis{stroke:#898781}.ref{stroke:#52514e}
+.s1{fill:#2a78d6}.s2{fill:#eb6834}.s3{fill:#1baf7a}.s4{fill:#eda100}
+.l1{stroke:#2a78d6}.l2{stroke:#eb6834}.l3{stroke:#1baf7a}.l4{stroke:#eda100}.ln{fill:none}
+@media (prefers-color-scheme:dark){
+.bg{fill:#1a1a19}.t1{fill:#f0efec}.t2{fill:#c3c2b7}.grid{stroke:#383835}.ref{stroke:#c3c2b7}
+.s1{fill:#3987e5}.s2{fill:#d95926}.s3{fill:#199e70}.s4{fill:#c98500}
+.l1{stroke:#3987e5}.l2{stroke:#d95926}.l3{stroke:#199e70}.l4{stroke:#c98500}}
+text{font-family:-apple-system,"Segoe UI",Helvetica,Arial,sans-serif}
+</style>
+<rect class="bg" width="980" height="380" rx="8"/>
+<text class="t1" x="70" y="66" font-size="15" font-weight="600">Durable commits per second</text>
+<text class="t2" x="70" y="84" font-size="12">1 KiB records, one per commit</text>
+<line class="grid" x1="70" x2="400" y1="310.0" y2="310.0" stroke-width="1"/>
+<text class="mu" x="62" y="314.0" font-size="11" text-anchor="end">0</text>
+<line class="grid" x1="70" x2="400" y1="268.0" y2="268.0" stroke-width="1"/>
+<text class="mu" x="62" y="272.0" font-size="11" text-anchor="end">1M</text>
+<line class="grid" x1="70" x2="400" y1="226.0" y2="226.0" stroke-width="1"/>
+<text class="mu" x="62" y="230.0" font-size="11" text-anchor="end">2M</text>
+<line class="grid" x1="70" x2="400" y1="184.0" y2="184.0" stroke-width="1"/>
+<text class="mu" x="62" y="188.0" font-size="11" text-anchor="end">3M</text>
+<line class="grid" x1="70" x2="400" y1="142.0" y2="142.0" stroke-width="1"/>
+<text class="mu" x="62" y="146.0" font-size="11" text-anchor="end">4M</text>
+<line class="grid" x1="70" x2="400" y1="100.0" y2="100.0" stroke-width="1"/>
+<text class="mu" x="62" y="104.0" font-size="11" text-anchor="end">5M</text>
+<line class="axis" x1="70" x2="400" y1="310" y2="310" stroke-width="1"/>
+<text class="mu" x="70.0" y="328" font-size="11" text-anchor="middle">1</text>
+<text class="mu" x="106.7" y="328" font-size="11" text-anchor="middle">2</text>
+<text class="mu" x="143.3" y="328" font-size="11" text-anchor="middle">4</text>
+<text class="mu" x="180.0" y="328" font-size="11" text-anchor="middle">8</text>
+<text class="mu" x="216.7" y="328" font-size="11" text-anchor="middle">16</text>
+<text class="mu" x="253.3" y="328" font-size="11" text-anchor="middle">32</text>
+<text class="mu" x="290.0" y="328" font-size="11" text-anchor="middle">64</text>
+<text class="mu" x="326.7" y="328" font-size="11" text-anchor="middle">128</text>
+<text class="mu" x="363.3" y="328" font-size="11" text-anchor="middle">256</text>
+<text class="mu" x="400.0" y="328" font-size="11" text-anchor="middle">512</text>
+<text class="t2" x="235.0" y="348" font-size="12" text-anchor="middle">writer threads</text>
+<polyline class="ln l1" points="70.0,306.9 106.7,306.4 143.3,303.2 180.0,297.2 216.7,287.0 253.3,274.8 290.0,259.9 326.7,243.1 363.3,230.9 400.0,219.1" stroke-width="2" stroke-linejoin="round"/>
+<circle class="s1" cx="70.0" cy="306.9" r="4"/>
+<circle class="s1" cx="106.7" cy="306.4" r="4"/>
+<circle class="s1" cx="143.3" cy="303.2" r="4"/>
+<circle class="s1" cx="180.0" cy="297.2" r="4"/>
+<circle class="s1" cx="216.7" cy="287.0" r="4"/>
+<circle class="s1" cx="253.3" cy="274.8" r="4"/>
+<circle class="s1" cx="290.0" cy="259.9" r="4"/>
+<circle class="s1" cx="326.7" cy="243.1" r="4"/>
+<circle class="s1" cx="363.3" cy="230.9" r="4"/>
+<circle class="s1" cx="400.0" cy="219.1" r="4"/>
+<polyline class="ln l4" points="70.0,269.3 106.7,243.1 143.3,213.5 180.0,194.4 216.7,190.3 253.3,178.7" stroke-width="2" stroke-linejoin="round"/>
+<path class="s4" d="M70.0,264.3 L75.0,273.3 L65.0,273.3 Z"/>
+<path class="s4" d="M106.7,238.1 L111.7,247.1 L101.7,247.1 Z"/>
+<path class="s4" d="M143.3,208.5 L148.3,217.5 L138.3,217.5 Z"/>
+<path class="s4" d="M180.0,189.4 L185.0,198.4 L175.0,198.4 Z"/>
+<path class="s4" d="M216.7,185.3 L221.7,194.3 L211.7,194.3 Z"/>
+<path class="s4" d="M253.3,173.7 L258.3,182.7 L248.3,182.7 Z"/>
+<text class="t1" x="410.0" y="223.1" font-size="12">blocking</text>
+<text class="t1" x="263.3" y="182.7" font-size="12">callbacks, 64 in flight</text>
+<text class="t1" x="560" y="66" font-size="15" font-weight="600">CPU cores used</text>
+<text class="t2" x="560" y="84" font-size="12">writers and flushers, the same runs</text>
+<line class="grid" x1="560" x2="890" y1="310.0" y2="310.0" stroke-width="1"/>
+<text class="mu" x="552" y="314.0" font-size="11" text-anchor="end">0</text>
+<line class="grid" x1="560" x2="890" y1="268.0" y2="268.0" stroke-width="1"/>
+<text class="mu" x="552" y="272.0" font-size="11" text-anchor="end">4</text>
+<line class="grid" x1="560" x2="890" y1="226.0" y2="226.0" stroke-width="1"/>
+<text class="mu" x="552" y="230.0" font-size="11" text-anchor="end">8</text>
+<line class="grid" x1="560" x2="890" y1="184.0" y2="184.0" stroke-width="1"/>
+<text class="mu" x="552" y="188.0" font-size="11" text-anchor="end">12</text>
+<line class="grid" x1="560" x2="890" y1="142.0" y2="142.0" stroke-width="1"/>
+<text class="mu" x="552" y="146.0" font-size="11" text-anchor="end">16</text>
+<line class="grid" x1="560" x2="890" y1="100.0" y2="100.0" stroke-width="1"/>
+<text class="mu" x="552" y="104.0" font-size="11" text-anchor="end">20</text>
+<line class="axis" x1="560" x2="890" y1="310" y2="310" stroke-width="1"/>
+<text class="mu" x="560.0" y="328" font-size="11" text-anchor="middle">1</text>
+<text class="mu" x="596.7" y="328" font-size="11" text-anchor="middle">2</text>
+<text class="mu" x="633.3" y="328" font-size="11" text-anchor="middle">4</text>
+<text class="mu" x="670.0" y="328" font-size="11" text-anchor="middle">8</text>
+<text class="mu" x="706.7" y="328" font-size="11" text-anchor="middle">16</text>
+<text class="mu" x="743.3" y="328" font-size="11" text-anchor="middle">32</text>
+<text class="mu" x="780.0" y="328" font-size="11" text-anchor="middle">64</text>
+<text class="mu" x="816.7" y="328" font-size="11" text-anchor="middle">128</text>
+<text class="mu" x="853.3" y="328" font-size="11" text-anchor="middle">256</text>
+<text class="mu" x="890.0" y="328" font-size="11" text-anchor="middle">512</text>
+<text class="t2" x="725.0" y="348" font-size="12" text-anchor="middle">writer threads</text>
+<polyline class="ln l1" points="560.0,300.4 596.7,292.9 633.3,288.4 670.0,271.0 706.7,240.6 743.3,192.6 780.0,152.8 816.7,123.9 853.3,113.1 890.0,120.7" stroke-width="2" stroke-linejoin="round"/>
+<circle class="s1" cx="560.0" cy="300.4" r="4"/>
+<circle class="s1" cx="596.7" cy="292.9" r="4"/>
+<circle class="s1" cx="633.3" cy="288.4" r="4"/>
+<circle class="s1" cx="670.0" cy="271.0" r="4"/>
+<circle class="s1" cx="706.7" cy="240.6" r="4"/>
+<circle class="s1" cx="743.3" cy="192.6" r="4"/>
+<circle class="s1" cx="780.0" cy="152.8" r="4"/>
+<circle class="s1" cx="816.7" cy="123.9" r="4"/>
+<circle class="s1" cx="853.3" cy="113.1" r="4"/>
+<circle class="s1" cx="890.0" cy="120.7" r="4"/>
+<polyline class="ln l4" points="560.0,235.1 596.7,230.7 633.3,238.8 670.0,245.4 706.7,253.2 743.3,250.0" stroke-width="2" stroke-linejoin="round"/>
+<path class="s4" d="M560.0,230.1 L565.0,239.1 L555.0,239.1 Z"/>
+<path class="s4" d="M596.7,225.7 L601.7,234.7 L591.7,234.7 Z"/>
+<path class="s4" d="M633.3,233.8 L638.3,242.8 L628.3,242.8 Z"/>
+<path class="s4" d="M670.0,240.4 L675.0,249.4 L665.0,249.4 Z"/>
+<path class="s4" d="M706.7,248.2 L711.7,257.2 L701.7,257.2 Z"/>
+<path class="s4" d="M743.3,245.0 L748.3,254.0 L738.3,254.0 Z"/>
+<text class="t1" x="900.0" y="124.7" font-size="12">blocking</text>
+<text class="t1" x="753.3" y="254.0" font-size="12">callbacks, 64 in flight</text>
+<circle class="s1" cx="70.0" cy="30.0" r="4"/>
+<text class="t2" x="80" y="34" font-size="12">blocking</text>
+<path class="s4" d="M150.0,25.0 L155.0,34.0 L145.0,34.0 Z"/>
+<text class="t2" x="160" y="34" font-size="12">callbacks, 64 in flight</text>
+</svg>

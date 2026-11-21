@@ -10,8 +10,6 @@ import math
 THREADS = [1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 2048]
 LAT_THREADS = THREADS[:8]  # latency past 128 writers is queueing, so stop there
 DURABLE_APS = [71e3, 84e3, 166e3, 311e3, 544e3, 831e3, 1164e3, 1590e3, 1913e3, 2188e3, 2147e3, 1946e3]
-# Append callbacks, 64 commits in flight per writer; None past the peak.
-CALLBACK_APS = [862e3, 1615e3, 2196e3, 2098e3, None, None, None, None, None, None, None, None]
 BATCH10_APS = [494e3, 609e3, 969e3, 1525e3, 2323e3, 3117e3, 3696e3, 4554e3, 5759e3, 6777e3, 6385e3, 6306e3]
 DURABLE_GBS = [0.29, 0.34, 0.38, 0.64, 1.05, 1.53, 1.81, 2.08, 2.26, 2.45, 2.34, 2.09]  # bytes written, one record per commit
 BATCH10_GBS = [0.61, 0.75, 1.17, 1.71, 2.59, 3.52, 4.06, 4.91, 6.14, 7.20, 6.76, 6.67]  # bytes written, ten records per commit
@@ -36,14 +34,16 @@ CPU_US = {  # CPU microseconds per append
     "batch 10": [1.8, 2.3, 1.8, 1.6, 1.7, 2.0, 2.0, 2.1, 2.1, 2.1, 2.2, 2.5],
     "async": [0.5, 0.7, 0.9, 1.0, 1.5, 2.7, 3.1, 3.2, 3.2, 3.3, 3.5, 3.9],
 }
-# One record per commit: (writers, commits/s, p50 µs, cores). Blocking:
-# WaitDurable per commit. Callbacks: Append callbacks, 64 in flight each.
-BLOCKING = [(1, 71e3, 13, 0.89), (2, 84e3, 23, 1.62), (4, 166e3, 23, 2.15),
-            (8, 311e3, 24, 3.75), (16, 544e3, 27, 6.58), (32, 831e3, 36, 11.13),
-            (64, 1164e3, 52, 15.13), (128, 1590e3, 75, 17.75),
-            (256, 1913e3, 121, 19.16), (512, 2188e3, 208, 18.19)]
-CALLBACKS = [(1, 862e3, 31, 7.71), (2, 1615e3, 49, 8.08), (4, 2196e3, 92, 8.10)]
-# Each line stops at its peak: more threads past it add only latency.
+# One record per commit, at bc1c167 with jemalloc: (threads, commits/s,
+# p50 µs, cores, p99.9 µs). Blocking: WaitDurable per commit. Callbacks:
+# Append callbacks, 64 commits in flight per thread.
+BLOCKING = [(1, 73e3, 12, 0.91, 39), (2, 85e3, 23, 1.63, 47), (4, 163e3, 23, 2.06, 56),
+            (8, 305e3, 25, 3.71, 63), (16, 547e3, 27, 6.61, 66), (32, 838e3, 36, 11.18, 82),
+            (64, 1194e3, 51, 14.97, 111), (128, 1592e3, 75, 17.72, 222),
+            (256, 1883e3, 122, 18.75, 446), (512, 2164e3, 211, 18.03, 790)]
+CALLBACKS = [(1, 968e3, 32, 7.13, 135), (2, 1594e3, 47, 7.55, 193), (4, 2297e3, 75, 6.78, 241),
+             (8, 2752e3, 138, 6.15, 439), (16, 2851e3, 279, 5.41, 894),
+             (32, 3126e3, 559, 5.71, 1329)]
 BLOCKING_LABELS = {8, 32, 128, 512}
 NUM_CPUS = 40  # logical CPUs the benchmark may run on
 FIO_DSYNC_1M_GBS = 8.31  # 1 MiB O_DSYNC writes, 16 jobs
@@ -123,7 +123,7 @@ def panel(x0, y0, w, h, title, subtitle, series, unit, refs=(), threads=THREADS)
         out += [marker(shape, x, y(v), cls) for x, v in known]
     if len(series) > 1:
         # End labels, pushed at least 15px apart so they never overlap. A
-        # series that stops early is labelled above its last point.
+        # series that stops early is labelled right of its last point.
         full = [(name, vals) for name, vals, _, _ in series if vals[-1] is not None]
         ends = sorted((y(vals[-1]), name) for name, vals in full)
         last = -1e9
@@ -134,8 +134,8 @@ def panel(x0, y0, w, h, title, subtitle, series, unit, refs=(), threads=THREADS)
         for name, vals, _, _ in series:
             if vals[-1] is None:
                 i = max(k for k, v in enumerate(vals) if v is not None)
-                out.append(f'<text class="t1" x="{xs[i]:.1f}" y="{y(vals[i]) - 12:.1f}" '
-                           f'font-size="12" text-anchor="middle">{name}</text>')
+                out.append(f'<text class="t1" x="{xs[i] + 10:.1f}" y="{y(vals[i]) + 4:.1f}" '
+                           f'font-size="12">{name}</text>')
     return out
 
 
@@ -165,14 +165,14 @@ def xy_panel(x0, y0, w, h, title, subtitle, series, col, xmax, ymax):
     for name, pts, cls, shape in series:
         line = " ".join(f"{X(p[1]):.1f},{Y(p[col]):.1f}" for p in pts)
         out.append(f'<polyline class="ln {cls.replace("s", "l")}" points="{line}" stroke-width="2" stroke-linejoin="round"/>')
-        above = pts is CALLBACKS  # labelled below
+        above = pts is CALLBACKS
         for p in pts:
             out.append(marker(shape, X(p[1]), Y(p[col]), cls))
-            # Callbacks run below the blocking line: label them under their
-            # points, and blocking points to their left.
+            # Callbacks to the right of their points, blocking to the left,
+            # so the two lines' labels never meet.
             if above:
-                out.append(f'<text class="mu" x="{X(p[1]):.1f}" y="{Y(p[col]) + 17:.1f}" '
-                           f'font-size="10" text-anchor="middle">{p[0]}</text>')
+                out.append(f'<text class="mu" x="{X(p[1]) + 8:.1f}" y="{Y(p[col]) + 4:.1f}" '
+                           f'font-size="10">{p[0]}</text>')
             elif p[0] in BLOCKING_LABELS:
                 out.append(f'<text class="mu" x="{X(p[1]) - 8:.1f}" y="{Y(p[col]) - 4:.1f}" '
                            f'font-size="10" text-anchor="end">{p[0]}</text>')
@@ -184,12 +184,35 @@ def callbacks_chart():
     cbk = ("callbacks: 64 commits in flight per thread", CALLBACKS, "s4", "triangle")
     body = xy_panel(70, 100, 330, 210, "Commit latency, p50 (µs)",
                     "1 KiB records, one per commit; labels are threads",
-                    [blk, cbk], 2, 2.5e6, 250)
-    body += xy_panel(560, 100, 330, 210, "CPU cores used", "the same runs",
-                     [blk, cbk], 3, 2.5e6, 25)
+                    [blk, cbk], 2, 3.5e6, 600)
+    body += xy_panel(560, 100, 330, 210, "Commit latency, p99.9 (µs)", "the same runs",
+                     [blk, cbk], 4, 3.5e6, 1500)
     body += legend(70, 30, [blk, cbk])
     open("docs/callbacks.svg", "w").write(
-        svg(980, 380, body, "Commit latency and CPU cores against commits per second, "
+        svg(980, 380, body, "p50 and p99.9 commit latency against commits per second, "
+            "for blocking threads and for commit callbacks"))
+
+
+def callbacks_scaling_chart():
+    threads = [p[0] for p in BLOCKING]
+    by = {p[0]: p for p in CALLBACKS}
+
+    def col(points, k):
+        return [points[t][k] if t in points else None for t in threads]
+
+    blk_by = {p[0]: p for p in BLOCKING}
+    blk = ("blocking", "s1", "circle")
+    cbk = ("callbacks, 64 in flight", "s4", "triangle")
+    body = panel(70, 100, 330, 210, "Durable commits per second",
+                 "1 KiB records, one per commit",
+                 [(blk[0], col(blk_by, 1), blk[1], blk[2]), (cbk[0], col(by, 1), cbk[1], cbk[2])],
+                 "count", threads=threads)
+    body += panel(560, 100, 330, 210, "CPU cores used", "writers and flushers, the same runs",
+                  [(blk[0], col(blk_by, 3), blk[1], blk[2]), (cbk[0], col(by, 3), cbk[1], cbk[2])],
+                  "", threads=threads)
+    body += legend(70, 30, [(blk[0], [], blk[1], blk[2]), (cbk[0], [], cbk[1], cbk[2])])
+    open("docs/callbacks-scaling.svg", "w").write(
+        svg(980, 380, body, "Durable commits per second and CPU cores by threads, "
             "for blocking threads and for commit callbacks"))
 
 
@@ -212,19 +235,17 @@ def main():
     b1 = ("batch 1", "s1", "circle")
     b10 = ("batch 10", "s2", "square")
     asy = ("async", "s3", "diamond")
-    cbk = ("callbacks", "s4", "triangle")
 
     def ser(spec, vals):
         return (spec[0], vals, spec[1], spec[2])
 
-    body = panel(70, 100, 330, 210, "Durable appends per second",
-                 "1 KiB records; callbacks: 64 commits in flight per writer",
-                 [ser(b10, BATCH10_APS), ser(b1, DURABLE_APS), ser(cbk, CALLBACK_APS)], "count",
+    body = panel(70, 100, 330, 210, "Durable appends per second", "1 KiB records, each commit waits for durability",
+                 [ser(b10, BATCH10_APS), ser(b1, DURABLE_APS)], "count",
                  [(FIO_SYNC_4K_IOPS, "device limit: 155k synced 4 KiB writes/s (fio)")])
     body += panel(560, 100, 330, 210, "Bytes written per second (GB/s)", "the same runs, and async appends",
                   [ser(asy, ASYNC_GBS), ser(b10, BATCH10_GBS), ser(b1, DURABLE_GBS)], "",
                   [(FIO_DSYNC_1M_GBS, "device limit: 8.3 GB/s of O_DSYNC writes (fio)")])
-    body += legend(560, 30, [ser(b1, []), ser(b10, []), ser(asy, []), ser(cbk, [])])
+    body += legend(640, 30, [ser(b1, []), ser(b10, []), ser(asy, [])])
     open("docs/throughput.svg", "w").write(
         svg(980, 380, body, "Durable appends per second, and bytes written per second against the device limit, by writer threads"))
 
@@ -259,3 +280,4 @@ if __name__ == "__main__":
     main()
     cpu_chart()
     callbacks_chart()
+    callbacks_scaling_chart()

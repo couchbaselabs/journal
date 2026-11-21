@@ -11,14 +11,16 @@ aligned writes instead of one small sync per commit.
 
 On three NVMe drives that sustain 155k synced 4 KiB writes per second, Journal
 makes 1.59M 1 KiB commits per second durable at 128 writers, with a p99.9
-latency of 0.2 ms. With commit callbacks, four threads make 2.2M commits per
-second durable. With ten records per commit, it makes up to 6.8M records per
+latency of 0.2 ms. With commit callbacks, 32 threads make 3.1M commits per
+second durable on under 6 cores. With ten records per commit, it makes up to 6.8M records per
 second durable. When appends do not wait, it writes up to 8.5 GB/s, 97% of
 what `fio` writes to the drives without syncing.
 
-![Durable appends per second, blocking and with commit callbacks, and bytes written per second against the device limit, by writer threads](docs/throughput.svg)
+![Durable appends per second, and bytes written per second against the device limit, by writer threads](docs/throughput.svg)
 
-![Commit latency and CPU cores against commits per second, for blocking threads and for commit callbacks](docs/callbacks.svg)
+![Durable commits per second and CPU cores by threads, for blocking threads and for commit callbacks](docs/callbacks-scaling.svg)
+
+![p50 and p99.9 commit latency against commits per second, for blocking threads and for commit callbacks](docs/callbacks.svg)
 
 ![Durable commit latency at p50, p99 and p99.9 with one and ten records per commit, by writer threads](docs/latency.svg)
 
@@ -174,9 +176,10 @@ With one record per commit, the limit is the CPU cost of putting each
 waiting writer to sleep and waking it, not the device.
 
 Commit callbacks remove that cost: a thread appends, passes a callback, and
-moves on. Four threads with 64 commits each in flight make 2.2M commits/s
-durable at p50 92 µs on 8 cores, where blocking threads need 512 threads,
-p50 208 µs and 18 cores for the same rate.
+moves on, so each thread keeps many commits in flight. With 64 in flight per
+thread, 4 threads make 2.3M commits/s durable at p50 75 µs on 7 cores, more
+than blocking threads reach at all (2.16M with 512 threads, p50 211 µs, 18
+cores). 32 threads make 3.1M commits/s on 6 cores.
 
 [`BENCHMARKS.md`](BENCHMARKS.md) has every thread count, the commit latency
 with ten records per commit, runs up to 2048 writers, the device writes

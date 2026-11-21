@@ -102,27 +102,31 @@ bandwidth.
 ## Commits without blocking a thread
 
 `Append(payload, end, onDurable)` runs a callback once the record is
-durable, so a few threads keep many commits in flight
-(`--async-commit N`: each writer keeps N commits in flight and starts the
-next as callbacks land). One record per commit:
+durable, so a thread keeps many commits in flight (`--async-commit N`: each
+thread keeps N commits in flight and sleeps until half have landed when it
+reaches N). One record per commit, 64 in flight per thread, against
+blocking `WaitDurable` from one thread per commit. Same build (`bc1c167`,
+the platform's jemalloc), 20 s runs:
 
-| Writers × in flight | Commits/s | p50 µs | p99 µs | p99.9 µs | CPU µs/commit | Cores |
-|---|---|---|---|---|---|---|
-| 1 × 64 | 862k | 31 | 73 | 120 | 8.9 | 7.7 |
-| 2 × 64 | 1.61M | 49 | 123 | 189 | 5.0 | 8.1 |
-| 4 × 16 | 1.34M | 40 | 89 | 126 | 6.9 | 9.2 |
-| 4 × 64 | 2.20M | 92 | 272 | 371 | 3.7 | 8.1 |
-| 4 × 256 | 2.22M | 340 | 1,229 | 1,542 | 2.6 | 5.8 |
-| 8 × 64 | 2.10M | 207 | 687 | 828 | 4.4 | 9.2 |
-| 16 × 16 | 1.95M | 111 | 348 | 431 | 6.5 | 12.6 |
+| Threads | Callbacks commits/s | p50 µs | p99.9 µs | Cores | Blocking commits/s | p50 µs | p99.9 µs | Cores |
+|---|---|---|---|---|---|---|---|---|
+| 1 | 968k | 32 | 135 | 7.1 | 73k | 12 | 39 | 0.9 |
+| 2 | 1.59M | 47 | 193 | 7.6 | 85k | 23 | 47 | 1.6 |
+| 4 | 2.30M | 75 | 241 | 6.8 | 163k | 23 | 56 | 2.1 |
+| 8 | 2.75M | 138 | 439 | 6.2 | 305k | 25 | 63 | 3.7 |
+| 16 | 2.85M | 279 | 894 | 5.4 | 547k | 27 | 66 | 6.6 |
+| 32 | 3.13M | 559 | 1,329 | 5.7 | 838k | 36 | 82 | 11.2 |
+| 128 | | | | | 1.59M | 75 | 222 | 17.7 |
+| 512 | | | | | 2.16M | 211 | 790 | 18.0 |
 
-Four writers with 64 commits each in flight match the blocking peak, which
-takes 512 threads (2.19M commits/s, p50 208 µs, 18 cores), at under half
-the latency and CPU. Two writers match 128 blocking threads. Past about 2.2M
-commits/s, more in flight only adds latency. `Journal::NotifyDurable`
-registered after each commit instead reaches 0.62M commits/s with 8 × 256:
-it never opens the batch window, so each commit waits out
-`MinFlushInterval`, and every registration takes one shared mutex.
+Four callback threads pass the blocking peak, which takes 512 threads, at
+about a third of its p50 and CPU. CPU stays near 6 cores however many commits are
+in flight; blocking pays a futex sleep and wake per commit. At equal
+throughput callbacks have the lower latency; past about 2.8M commits/s more
+in flight mostly adds latency. `Journal::NotifyDurable` registered after
+each commit instead reaches 0.62M commits/s: it never opens the batch
+window, so each commit waits out `MinFlushInterval`, and every registration
+takes one shared mutex.
 
 ## Choose the number of flushers
 

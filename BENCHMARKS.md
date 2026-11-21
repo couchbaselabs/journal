@@ -116,7 +116,9 @@ the platform's jemalloc), 20 s runs:
 | 8 | 2.75M | 138 | 439 | 6.2 | 305k | 25 | 63 | 3.7 |
 | 16 | 2.85M | 279 | 894 | 5.4 | 547k | 27 | 66 | 6.6 |
 | 32 | 3.13M | 559 | 1,329 | 5.7 | 838k | 36 | 82 | 11.2 |
-| 128 | | | | | 1.59M | 75 | 222 | 17.7 |
+| 64 | 3.90M | 873 | 2,038 | 7.7 | 1.19M | 51 | 111 | 15.0 |
+| 128 | 3.99M | 1,763 | 3,640 | 8.7 | 1.59M | 75 | 222 | 17.7 |
+| 256 | 4.28M | 3,310 | 6,643 | 10.2 | 1.88M | 122 | 446 | 18.8 |
 | 512 | | | | | 2.16M | 211 | 790 | 18.0 |
 
 Four callback threads pass the blocking peak, which takes 512 threads, at
@@ -127,6 +129,31 @@ in flight mostly adds latency. `Journal::NotifyDurable` registered after
 each commit instead reaches 0.62M commits/s: it never opens the batch
 window, so each commit waits out `MinFlushInterval`, and every registration
 takes one shared mutex.
+
+More commits in flight trade latency for throughput, one record per commit:
+
+| Threads × in flight | Commits/s | Written GB/s | p50 ms | p99.9 ms | Cores |
+|---|---|---|---|---|---|
+| 128 × 256 | 5.23M | 5.53 | 4.7 | 11.3 | 15.5 |
+| 256 × 256 | 6.01M | 6.34 | 7.6 | 23.0 | 24.3 |
+| 512 × 256 | 6.39M | 6.75 | 13.8 | 50.7 | 29.3 |
+| 1024 × 256 | 6.48M | 6.84 | 28.1 | 69.6 | 30.8 |
+
+One record per commit stops near 6.5M commits/s on CPU, not the drives:
+every record carries its own callback, allocation and list push. Ten
+records per commit with the callback on the last (`--batch 10`) carry one
+callback per ten records and reach the drives' bandwidth:
+
+| Threads × in flight | Records/s | Written GB/s | p50 µs | p99.9 µs | Cores |
+|---|---|---|---|---|---|
+| 1 × 64 | 2.75M | 3.26 | 74 | 302 | 4.3 |
+| 4 × 64 | 3.94M | 4.26 | 509 | 764 | 4.1 |
+| 16 × 64 | 6.00M | 6.38 | 1,319 | 2,483 | 6.3 |
+| 64 × 64 | 7.34M | 7.75 | 4,594 | 9,237 | 12.7 |
+| 128 × 64 | 7.57M | 8.00 | 9,397 | 15,019 | 13.0 |
+| 256 × 64 | 7.57M | 7.99 | 18,537 | 37,263 | 13.6 |
+
+8.00 GB/s is 96% of `fio`'s synced 1 MiB writes.
 
 Callback commits write more bytes than they carry: 1.80 GB/s for 0.99 GB/s
 of records at 1 thread, 3.36 GB/s for 3.20 GB/s at 32. Each callback opens

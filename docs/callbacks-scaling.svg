@@ -2,12 +2,12 @@
 <style>
 .bg{fill:#fcfcfb}.t1{fill:#0b0b0b}.t2{fill:#52514e}.mu{fill:#898781}
 .grid{stroke:#e4e3df}.axis{stroke:#898781}.ref{stroke:#52514e}
-.s1{fill:#2a78d6}.s2{fill:#eb6834}.s3{fill:#1baf7a}.s4{fill:#eda100}
-.l1{stroke:#2a78d6}.l2{stroke:#eb6834}.l3{stroke:#1baf7a}.l4{stroke:#eda100}.ln{fill:none}
+.s1{fill:#2a78d6}.s2{fill:#eb6834}.s3{fill:#1baf7a}.s4{fill:#eda100}.s5{fill:#e87ba4}
+.l1{stroke:#2a78d6}.l2{stroke:#eb6834}.l3{stroke:#1baf7a}.l4{stroke:#eda100}.l5{stroke:#e87ba4}.ln{fill:none}
 @media (prefers-color-scheme:dark){
 .bg{fill:#1a1a19}.t1{fill:#f0efec}.t2{fill:#c3c2b7}.grid{stroke:#383835}.ref{stroke:#c3c2b7}
-.s1{fill:#3987e5}.s2{fill:#d95926}.s3{fill:#199e70}.s4{fill:#c98500}
-.l1{stroke:#3987e5}.l2{stroke:#d95926}.l3{stroke:#199e70}.l4{stroke:#c98500}}
+.s1{fill:#3987e5}.s2{fill:#d95926}.s3{fill:#199e70}.s4{fill:#c98500}.s5{fill:#d55181}
+.l1{stroke:#3987e5}.l2{stroke:#d95926}.l3{stroke:#199e70}.l4{stroke:#c98500}.l5{stroke:#d55181}}
 text{font-family:-apple-system,"Segoe UI",Helvetica,Arial,sans-serif}
 </style>
 <rect class="bg" width="980" height="380" rx="8"/>
@@ -48,15 +48,18 @@ text{font-family:-apple-system,"Segoe UI",Helvetica,Arial,sans-serif}
 <circle class="s1" cx="326.7" cy="243.1" r="4"/>
 <circle class="s1" cx="363.3" cy="230.9" r="4"/>
 <circle class="s1" cx="400.0" cy="219.1" r="4"/>
-<polyline class="ln l4" points="70.0,269.3 106.7,243.1 143.3,213.5 180.0,194.4 216.7,190.3 253.3,178.7" stroke-width="2" stroke-linejoin="round"/>
+<polyline class="ln l4" points="70.0,269.3 106.7,243.1 143.3,213.5 180.0,194.4 216.7,190.3 253.3,178.7 290.0,146.4 326.7,142.3 363.3,130.4" stroke-width="2" stroke-linejoin="round"/>
 <path class="s4" d="M70.0,264.3 L75.0,273.3 L65.0,273.3 Z"/>
 <path class="s4" d="M106.7,238.1 L111.7,247.1 L101.7,247.1 Z"/>
 <path class="s4" d="M143.3,208.5 L148.3,217.5 L138.3,217.5 Z"/>
 <path class="s4" d="M180.0,189.4 L185.0,198.4 L175.0,198.4 Z"/>
 <path class="s4" d="M216.7,185.3 L221.7,194.3 L211.7,194.3 Z"/>
 <path class="s4" d="M253.3,173.7 L258.3,182.7 L248.3,182.7 Z"/>
+<path class="s4" d="M290.0,141.4 L295.0,150.4 L285.0,150.4 Z"/>
+<path class="s4" d="M326.7,137.3 L331.7,146.3 L321.7,146.3 Z"/>
+<path class="s4" d="M363.3,125.4 L368.3,134.4 L358.3,134.4 Z"/>
 <text class="t1" x="410.0" y="223.1" font-size="12">blocking</text>
-<text class="t1" x="263.3" y="182.7" font-size="12">callbacks, 64 in flight</text>
+<text class="t1" x="373.3" y="134.4" font-size="12">callbacks, 64 in flight</text>
 <text class="t1" x="560" y="66" font-size="15" font-weight="600">CPU cores used</text>
 <text class="t2" x="560" y="84" font-size="12">writers and flushers, the same runs</text>
 <line class="grid" x1="560" x2="890" y1="310.0" y2="310.0" stroke-width="1"/>
@@ -94,15 +97,18 @@ text{font-family:-apple-system,"Segoe UI",Helvetica,Arial,sans-serif}
 <circle class="s1" cx="816.7" cy="123.9" r="4"/>
 <circle class="s1" cx="853.3" cy="113.1" r="4"/>
 <circle class="s1" cx="890.0" cy="120.7" r="4"/>
-<polyline class="ln l4" points="560.0,235.1 596.7,230.7 633.3,238.8 670.0,245.4 706.7,253.2 743.3,250.0" stroke-width="2" stroke-linejoin="round"/>
+<polyline class="ln l4" points="560.0,235.1 596.7,230.7 633.3,238.8 670.0,245.4 706.7,253.2 743.3,250.0 780.0,229.3 816.7,218.2 853.3,203.1" stroke-width="2" stroke-linejoin="round"/>
 <path class="s4" d="M560.0,230.1 L565.0,239.1 L555.0,239.1 Z"/>
 <path class="s4" d="M596.7,225.7 L601.7,234.7 L591.7,234.7 Z"/>
 <path class="s4" d="M633.3,233.8 L638.3,242.8 L628.3,242.8 Z"/>
 <path class="s4" d="M670.0,240.4 L675.0,249.4 L665.0,249.4 Z"/>
 <path class="s4" d="M706.7,248.2 L711.7,257.2 L701.7,257.2 Z"/>
 <path class="s4" d="M743.3,245.0 L748.3,254.0 L738.3,254.0 Z"/>
+<path class="s4" d="M780.0,224.3 L785.0,233.3 L775.0,233.3 Z"/>
+<path class="s4" d="M816.7,213.2 L821.7,222.2 L811.7,222.2 Z"/>
+<path class="s4" d="M853.3,198.1 L858.3,207.1 L848.3,207.1 Z"/>
 <text class="t1" x="900.0" y="124.7" font-size="12">blocking</text>
-<text class="t1" x="753.3" y="254.0" font-size="12">callbacks, 64 in flight</text>
+<text class="t1" x="863.3" y="207.1" font-size="12">callbacks, 64 in flight</text>
 <circle class="s1" cx="70.0" cy="30.0" r="4"/>
 <text class="t2" x="80" y="34" font-size="12">blocking</text>
 <path class="s4" d="M150.0,25.0 L155.0,34.0 L145.0,34.0 Z"/>

@@ -12,7 +12,8 @@ aligned writes instead of one small sync per commit.
 On three NVMe drives that sustain 155k synced 4 KiB writes per second, Journal
 makes 1.59M 1 KiB commits per second durable at 128 writers, with a p99.9
 latency of 0.2 ms. With commit callbacks, 32 threads make 3.1M commits per
-second durable on under 6 cores. With ten records per commit, it makes up to 6.8M records per
+second durable on under 6 cores, and with ten records per commit they fill
+the drives: 7.6M records per second, 8.0 GB/s. With ten records per commit, it makes up to 6.8M records per
 second durable. When appends do not wait, it writes up to 8.5 GB/s, 97% of
 what `fio` writes to the drives without syncing.
 
@@ -179,7 +180,11 @@ Commit callbacks remove that cost: a thread appends, passes a callback, and
 moves on, so each thread keeps many commits in flight. With 64 in flight per
 thread, 4 threads make 2.3M commits/s durable at p50 75 µs on 7 cores, more
 than blocking threads reach at all (2.16M with 512 threads, p50 211 µs, 18
-cores). 32 threads make 3.1M commits/s on 6 cores.
+cores). 32 threads make 3.1M commits/s on 6 cores. More commits in flight
+trade latency for throughput: 256 threads with 256 each in flight make 6.0M
+commits/s at p50 7.6 ms. With ten records per commit and a callback on the
+last, 128 threads write 7.6M records/s, 8.0 GB/s: 96% of the drives' synced
+bandwidth.
 
 [`BENCHMARKS.md`](BENCHMARKS.md) has every thread count, the commit latency
 with ten records per commit, runs up to 2048 writers, the device writes

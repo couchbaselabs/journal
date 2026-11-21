@@ -10,10 +10,12 @@ import math
 THREADS = [1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 2048]
 LAT_THREADS = THREADS[:8]  # latency past 128 writers is queueing, so stop there
 DURABLE_APS = [71e3, 84e3, 166e3, 311e3, 544e3, 831e3, 1164e3, 1590e3, 1913e3, 2188e3, 2147e3, 1946e3]
-# Append callbacks, 64 commits in flight per thread (bc1c167, jemalloc);
-# measured up to 32 threads.
-CALLBACK_APS = [968e3, 1594e3, 2297e3, 2752e3, 2851e3, 3126e3, None, None, None, None, None, None]
-CALLBACK_GBS = [1.80, 2.24, 2.88, 3.15, 3.12, 3.36, None, None, None, None, None, None]
+# Append callbacks, 64 commits in flight per thread (bc1c167, jemalloc),
+# one or ten records per commit; measured up to 256 threads.
+CALLBACK_APS = [968e3, 1594e3, 2297e3, 2752e3, 2851e3, 3126e3, 3895e3, 3992e3, 4277e3, None, None, None]
+CALLBACK_GBS = [1.80, 2.24, 2.88, 3.15, 3.12, 3.36, 4.15, 4.24, 4.53, None, None, None]
+CALLBACK10_APS = [2751e3, 3457e3, 3943e3, 5290e3, 6003e3, 6100e3, 7335e3, 7574e3, 7570e3, None, None, None]
+CALLBACK10_GBS = [3.26, 3.86, 4.26, 5.65, 6.38, 6.46, 7.75, 8.00, 7.99, None, None, None]
 BATCH10_APS = [494e3, 609e3, 969e3, 1525e3, 2323e3, 3117e3, 3696e3, 4554e3, 5759e3, 6777e3, 6385e3, 6306e3]
 DURABLE_GBS = [0.29, 0.34, 0.38, 0.64, 1.05, 1.53, 1.81, 2.08, 2.26, 2.45, 2.34, 2.09]  # bytes written, one record per commit
 BATCH10_GBS = [0.61, 0.75, 1.17, 1.71, 2.59, 3.52, 4.06, 4.91, 6.14, 7.20, 6.76, 6.67]  # bytes written, ten records per commit
@@ -47,7 +49,8 @@ BLOCKING = [(1, 73e3, 12, 0.91, 39), (2, 85e3, 23, 1.63, 47), (4, 163e3, 23, 2.0
             (256, 1883e3, 122, 18.75, 446), (512, 2164e3, 211, 18.03, 790)]
 CALLBACKS = [(1, 968e3, 32, 7.13, 135), (2, 1594e3, 47, 7.55, 193), (4, 2297e3, 75, 6.78, 241),
              (8, 2752e3, 138, 6.15, 439), (16, 2851e3, 279, 5.41, 894),
-             (32, 3126e3, 559, 5.71, 1329)]
+             (32, 3126e3, 559, 5.71, 1329), (64, 3895e3, 873, 7.69, 2038),
+             (128, 3992e3, 1763, 8.74, 3640), (256, 4277e3, 3310, 10.18, 6643)]
 BLOCKING_LABELS = {8, 32, 128, 512}
 NUM_CPUS = 40  # logical CPUs the benchmark may run on
 FIO_DSYNC_1M_GBS = 8.31  # 1 MiB O_DSYNC writes, 16 jobs
@@ -56,12 +59,12 @@ FIO_SYNC_4K_IOPS = 155e3  # 4 KiB synced writes, 64 jobs
 STYLE = """<style>
 .bg{fill:#fcfcfb}.t1{fill:#0b0b0b}.t2{fill:#52514e}.mu{fill:#898781}
 .grid{stroke:#e4e3df}.axis{stroke:#898781}.ref{stroke:#52514e}
-.s1{fill:#2a78d6}.s2{fill:#eb6834}.s3{fill:#1baf7a}.s4{fill:#eda100}
-.l1{stroke:#2a78d6}.l2{stroke:#eb6834}.l3{stroke:#1baf7a}.l4{stroke:#eda100}.ln{fill:none}
+.s1{fill:#2a78d6}.s2{fill:#eb6834}.s3{fill:#1baf7a}.s4{fill:#eda100}.s5{fill:#e87ba4}
+.l1{stroke:#2a78d6}.l2{stroke:#eb6834}.l3{stroke:#1baf7a}.l4{stroke:#eda100}.l5{stroke:#e87ba4}.ln{fill:none}
 @media (prefers-color-scheme:dark){
 .bg{fill:#1a1a19}.t1{fill:#f0efec}.t2{fill:#c3c2b7}.grid{stroke:#383835}.ref{stroke:#c3c2b7}
-.s1{fill:#3987e5}.s2{fill:#d95926}.s3{fill:#199e70}.s4{fill:#c98500}
-.l1{stroke:#3987e5}.l2{stroke:#d95926}.l3{stroke:#199e70}.l4{stroke:#c98500}}
+.s1{fill:#3987e5}.s2{fill:#d95926}.s3{fill:#199e70}.s4{fill:#c98500}.s5{fill:#d55181}
+.l1{stroke:#3987e5}.l2{stroke:#d95926}.l3{stroke:#199e70}.l4{stroke:#c98500}.l5{stroke:#d55181}}
 text{font-family:-apple-system,"Segoe UI",Helvetica,Arial,sans-serif}
 </style>"""
 
@@ -86,6 +89,9 @@ def fmt(v, unit):
 def marker(shape, x, y, cls):
     if shape == "circle":
         return f'<circle class="{cls}" cx="{x:.1f}" cy="{y:.1f}" r="4"/>'
+    if shape == "down":
+        return (f'<path class="{cls}" d="M{x:.1f},{y + 5:.1f} L{x + 5:.1f},{y - 4:.1f} '
+                f'L{x - 5:.1f},{y - 4:.1f} Z"/>')
     if shape == "triangle":
         return (f'<path class="{cls}" d="M{x:.1f},{y - 5:.1f} L{x + 5:.1f},{y + 4:.1f} '
                 f'L{x - 5:.1f},{y + 4:.1f} Z"/>')
@@ -100,7 +106,7 @@ def panel(x0, y0, w, h, title, subtitle, series, unit, refs=(), threads=THREADS,
     """series: (name, values, class, marker). refs: (value, label) lines.
     A series that stops early is labelled right of its last point, or, with
     mid_label "above" or "below", by its middle point, where another line
-    ends beside it."""
+    ends beside it; with "legend" it is left to the legend."""
     out = [f'<text class="t1" x="{x0}" y="{y0 - 34}" font-size="15" font-weight="600">{title}</text>',
            f'<text class="t2" x="{x0}" y="{y0 - 16}" font-size="12">{subtitle}</text>']
     top = nice_max(max([max(x for x in v if x is not None) for _, v, _, _ in series] +
@@ -141,6 +147,8 @@ def panel(x0, y0, w, h, title, subtitle, series, unit, refs=(), threads=THREADS,
         for name, vals, _, _ in series:
             if vals[-1] is None:
                 known = [k for k, v in enumerate(vals) if v is not None]
+                if mid_label == "legend":
+                    continue
                 if mid_label:
                     i = known[len(known) // 2 - 1]
                     dy = -12 if mid_label == "above" else 20
@@ -179,7 +187,7 @@ def xy_panel(x0, y0, w, h, title, subtitle, series, col, xmax, ymax):
     for name, pts, cls, shape in series:
         line = " ".join(f"{X(p[1]):.1f},{Y(p[col]):.1f}" for p in pts)
         out.append(f'<polyline class="ln {cls.replace("s", "l")}" points="{line}" stroke-width="2" stroke-linejoin="round"/>')
-        above = pts is CALLBACKS
+        above = cls == "s4"
         for p in pts:
             out.append(marker(shape, X(p[1]), Y(p[col]), cls))
             # Callbacks to the right of their points, blocking to the left,
@@ -195,7 +203,9 @@ def xy_panel(x0, y0, w, h, title, subtitle, series, col, xmax, ymax):
 
 def callbacks_chart():
     blk = ("blocking: one thread per commit", BLOCKING, "s1", "circle")
-    cbk = ("callbacks: 64 commits in flight per thread", CALLBACKS, "s4", "triangle")
+    # Up to 32 threads: past that p50 is milliseconds and flattens the rest.
+    cbk = ("callbacks: 64 commits in flight per thread",
+           [p for p in CALLBACKS if p[0] <= 32], "s4", "triangle")
     body = xy_panel(70, 100, 330, 210, "Commit latency, p50 (µs)",
                     "1 KiB records, one per commit; labels are threads",
                     [blk, cbk], 2, 3.5e6, 600)
@@ -249,22 +259,25 @@ def main():
     b1 = ("batch 1", "s1", "circle")
     b10 = ("batch 10", "s2", "square")
     asy = ("async", "s3", "diamond")
-    cbk = ("callbacks", "s4", "triangle")
+    cbk = ("callbacks, batch 1", "s4", "triangle")
+    cbk10 = ("callbacks, batch 10", "s5", "down")
 
     def ser(spec, vals):
         return (spec[0], vals, spec[1], spec[2])
 
     body = panel(70, 100, 330, 210, "Durable appends per second",
-                 "1 KiB records; callbacks: batch 1, 64 commits in flight per thread",
-                 [ser(b10, BATCH10_APS), ser(b1, DURABLE_APS), ser(cbk, CALLBACK_APS)], "count",
+                 "1 KiB records; callbacks: 64 commits in flight per thread",
+                 [ser(b10, BATCH10_APS), ser(b1, DURABLE_APS), ser(cbk, CALLBACK_APS),
+                  ser(cbk10, CALLBACK10_APS)], "count",
                  [(FIO_SYNC_4K_IOPS, "device limit: 155k synced 4 KiB writes/s (fio)")],
-                 mid_label="above")
+                 mid_label="legend")
     body += panel(560, 100, 330, 210, "Bytes written per second (GB/s)", "the same runs, and async appends",
                   [ser(asy, ASYNC_GBS), ser(b10, BATCH10_GBS), ser(b1, DURABLE_GBS),
-                   ser(cbk, CALLBACK_GBS)], "",
+                   ser(cbk, CALLBACK_GBS), ser(cbk10, CALLBACK10_GBS)], "",
                   [(FIO_DSYNC_1M_GBS, "device limit: 8.3 GB/s of O_DSYNC writes (fio)")],
-                  mid_label="below")
-    body += legend(560, 30, [ser(b1, []), ser(b10, []), ser(asy, []), ser(cbk, [])])
+                  mid_label="legend")
+    body += legend(70, 30, [ser(b1, []), ser(b10, []), ser(asy, []), ser(cbk, []),
+                            ser(cbk10, [])])
     open("docs/throughput.svg", "w").write(
         svg(980, 380, body, "Durable appends per second, and bytes written per second against the device limit, by writer threads"))
 

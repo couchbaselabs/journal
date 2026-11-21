@@ -23,6 +23,7 @@ BATCH10_LATENCY_US = {  # durable commit latency, ten records per commit
     "p99.9": [92, 101, 112, 152, 177, 227, 365, 706],
 }
 FIO_DSYNC_1M_GBS = 8.31  # 1 MiB O_DSYNC writes, 16 jobs
+FIO_SYNC_4K_IOPS = 155e3  # 4 KiB synced writes, 64 jobs
 
 STYLE = """<style>
 .bg{fill:#fcfcfb}.t1{fill:#0b0b0b}.t2{fill:#52514e}.mu{fill:#898781}
@@ -126,7 +127,8 @@ def main():
         return (spec[0], vals, spec[1], spec[2])
 
     body = panel(70, 100, 330, 210, "Durable appends per second", "1 KiB records, each commit waits for durability",
-                 [ser(b10, BATCH10_APS), ser(b1, DURABLE_APS)], "count")
+                 [ser(b10, BATCH10_APS), ser(b1, DURABLE_APS)], "count",
+                 [(FIO_SYNC_4K_IOPS, "device limit: 155k synced 4 KiB writes/s (fio)")])
     body += panel(560, 100, 330, 210, "Bytes written per second (GB/s)", "the same runs, and async appends",
                   [ser(asy, ASYNC_GBS), ser(b10, BATCH10_GBS), ser(b1, DURABLE_GBS)], "",
                   [(FIO_DSYNC_1M_GBS, "device limit: 8.3 GB/s of O_DSYNC writes (fio)")])

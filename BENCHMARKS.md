@@ -72,6 +72,27 @@ Async, appends never wait (`--no-sync-on-commit`). Latency is the append call:
 | 64 | 7.28M | 7,453 | 7,686 | 5 | 851 |
 | 128 | 7.43M | 7,604 | 7,840 | 6 | 3052 |
 
+## Past 128 writers
+
+Durable throughput peaks near 512 writers, below the device's bandwidth.
+16 flushers, 32 chunks, 15 s measured, single runs:
+
+| Threads | Batch 1 commits/s | Written GB/s | p50 / p99.9 µs | Batch 10 appends/s | Written GB/s | p50 / p99.9 µs |
+|---|---|---|---|---|---|---|
+| 128 | 1.76M | 2.27 | 67 / 221 | 4.33M | 4.67 | 281 / 728 |
+| 256 | 2.08M | 2.45 | 108 / 434 | 5.44M | 5.80 | 448 / 1,243 |
+| 512 | 2.23M | 2.49 | 200 / 872 | 5.99M | 6.36 | 790 / 2,304 |
+| 1024 | 2.14M | 2.33 | 406 / 1,756 | 5.55M | 5.88 | 1,745 / 4,287 |
+| 2048 | 1.90M | 2.04 | 945 / 3,631 | 5.61M | 5.94 | 3,553 / 8,027 |
+
+With one record per commit, the limit is the CPU cost of waiting, not the
+device. Each commit sleeps on a futex and is woken, about 12 µs of CPU. At
+512 writers the writers spend 69% of their CPU in the kernel, while the
+drives take only 63k writes/s of about 35 KB with three in flight. Ten
+records per commit share one sleep and wake, so batch 10 gets further.
+With 32 flushers and 64 chunks, batch 10 reaches 6.52M appends/s, or
+6.95 GB/s, at 512 writers: 84% of `fio`'s synced bandwidth.
+
 ## Choose the number of flushers
 
 Each flusher keeps one chunk write in flight, and a durable commit waits for

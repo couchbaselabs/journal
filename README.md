@@ -16,7 +16,7 @@ second durable. With ten records per commit, it makes up to 6.8M records per
 second durable. When appends do not wait, it writes up to 8.5 GB/s, 97% of
 what `fio` writes to the drives without syncing.
 
-![Durable appends per second, and bytes written per second against the device limit, by writer threads](docs/throughput.svg)
+![Durable appends per second, blocking and with commit callbacks, and bytes written per second against the device limit, by writer threads](docs/throughput.svg)
 
 ![Durable commit latency at p50, p99 and p99.9 with one and ten records per commit, by writer threads](docs/latency.svg)
 

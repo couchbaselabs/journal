@@ -10,6 +10,8 @@ import math
 THREADS = [1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 2048]
 LAT_THREADS = THREADS[:8]  # latency past 128 writers is queueing, so stop there
 DURABLE_APS = [71e3, 84e3, 166e3, 311e3, 544e3, 831e3, 1164e3, 1590e3, 1913e3, 2188e3, 2147e3, 1946e3]
+# Append callbacks, 64 commits in flight per writer; None past the peak.
+CALLBACK_APS = [862e3, 1615e3, 2196e3, 2098e3, None, None, None, None, None, None, None, None]
 BATCH10_APS = [494e3, 609e3, 969e3, 1525e3, 2323e3, 3117e3, 3696e3, 4554e3, 5759e3, 6777e3, 6385e3, 6306e3]
 DURABLE_GBS = [0.29, 0.34, 0.38, 0.64, 1.05, 1.53, 1.81, 2.08, 2.26, 2.45, 2.34, 2.09]  # bytes written, one record per commit
 BATCH10_GBS = [0.61, 0.75, 1.17, 1.71, 2.59, 3.52, 4.06, 4.91, 6.14, 7.20, 6.76, 6.67]  # bytes written, ten records per commit
@@ -41,12 +43,12 @@ FIO_SYNC_4K_IOPS = 155e3  # 4 KiB synced writes, 64 jobs
 STYLE = """<style>
 .bg{fill:#fcfcfb}.t1{fill:#0b0b0b}.t2{fill:#52514e}.mu{fill:#898781}
 .grid{stroke:#e4e3df}.axis{stroke:#898781}.ref{stroke:#52514e}
-.s1{fill:#2a78d6}.s2{fill:#eb6834}.s3{fill:#1baf7a}
-.l1{stroke:#2a78d6}.l2{stroke:#eb6834}.l3{stroke:#1baf7a}.ln{fill:none}
+.s1{fill:#2a78d6}.s2{fill:#eb6834}.s3{fill:#1baf7a}.s4{fill:#eda100}
+.l1{stroke:#2a78d6}.l2{stroke:#eb6834}.l3{stroke:#1baf7a}.l4{stroke:#eda100}.ln{fill:none}
 @media (prefers-color-scheme:dark){
 .bg{fill:#1a1a19}.t1{fill:#f0efec}.t2{fill:#c3c2b7}.grid{stroke:#383835}.ref{stroke:#c3c2b7}
-.s1{fill:#3987e5}.s2{fill:#d95926}.s3{fill:#199e70}
-.l1{stroke:#3987e5}.l2{stroke:#d95926}.l3{stroke:#199e70}}
+.s1{fill:#3987e5}.s2{fill:#d95926}.s3{fill:#199e70}.s4{fill:#c98500}
+.l1{stroke:#3987e5}.l2{stroke:#d95926}.l3{stroke:#199e70}.l4{stroke:#c98500}}
 text{font-family:-apple-system,"Segoe UI",Helvetica,Arial,sans-serif}
 </style>"""
 
@@ -71,6 +73,9 @@ def fmt(v, unit):
 def marker(shape, x, y, cls):
     if shape == "circle":
         return f'<circle class="{cls}" cx="{x:.1f}" cy="{y:.1f}" r="4"/>'
+    if shape == "triangle":
+        return (f'<path class="{cls}" d="M{x:.1f},{y - 5:.1f} L{x + 5:.1f},{y + 4:.1f} '
+                f'L{x - 5:.1f},{y + 4:.1f} Z"/>')
     if shape == "square":
         return f'<rect class="{cls}" x="{x - 4:.1f}" y="{y - 4:.1f}" width="8" height="8" rx="1"/>'
     return (f'<path class="{cls}" d="M{x:.1f},{y - 5:.1f} L{x + 5:.1f},{y:.1f} '
@@ -81,7 +86,8 @@ def panel(x0, y0, w, h, title, subtitle, series, unit, refs=(), threads=THREADS)
     """series: (name, values, class, marker). refs: (value, label) lines."""
     out = [f'<text class="t1" x="{x0}" y="{y0 - 34}" font-size="15" font-weight="600">{title}</text>',
            f'<text class="t2" x="{x0}" y="{y0 - 16}" font-size="12">{subtitle}</text>']
-    top = nice_max(max([max(v) for _, v, _, _ in series] + [r for r, _ in refs]))
+    top = nice_max(max([max(x for x in v if x is not None) for _, v, _, _ in series] +
+                       [r for r, _ in refs]))
     xs = [x0 + w * i / (len(threads) - 1) for i in range(len(threads))]
 
     def y(v):
@@ -102,17 +108,25 @@ def panel(x0, y0, w, h, title, subtitle, series, unit, refs=(), threads=THREADS)
                    f'stroke-width="1.5" stroke-dasharray="5 4"/>')
         out.append(f'<text class="t2" x="{x0 + 38}" y="{y0 + 20}" font-size="11">{label}</text>')
     for name, vals, cls, shape in series:
-        pts = " ".join(f"{x:.1f},{y(v):.1f}" for x, v in zip(xs, vals))
+        known = [(x, v) for x, v in zip(xs, vals) if v is not None]
+        pts = " ".join(f"{x:.1f},{y(v):.1f}" for x, v in known)
         out.append(f'<polyline class="ln {cls.replace("s", "l")}" points="{pts}" stroke-width="2" stroke-linejoin="round"/>')
-        out += [marker(shape, x, y(v), cls) for x, v in zip(xs, vals)]
+        out += [marker(shape, x, y(v), cls) for x, v in known]
     if len(series) > 1:
-        # End labels, pushed at least 15px apart so they never overlap.
-        ends = sorted((y(vals[-1]), name) for name, vals, _, _ in series)
+        # End labels, pushed at least 15px apart so they never overlap. A
+        # series that stops early is labelled above its last point.
+        full = [(name, vals) for name, vals, _, _ in series if vals[-1] is not None]
+        ends = sorted((y(vals[-1]), name) for name, vals in full)
         last = -1e9
         for ly, name in ends:
             ly = max(ly, last + 15)
             last = ly
             out.append(f'<text class="t1" x="{xs[-1] + 10:.1f}" y="{ly + 4:.1f}" font-size="12">{name}</text>')
+        for name, vals, _, _ in series:
+            if vals[-1] is None:
+                i = max(k for k, v in enumerate(vals) if v is not None)
+                out.append(f'<text class="t1" x="{xs[i]:.1f}" y="{y(vals[i]) - 12:.1f}" '
+                           f'font-size="12" text-anchor="middle">{name}</text>')
     return out
 
 
@@ -135,17 +149,19 @@ def main():
     b1 = ("batch 1", "s1", "circle")
     b10 = ("batch 10", "s2", "square")
     asy = ("async", "s3", "diamond")
+    cbk = ("callbacks", "s4", "triangle")
 
     def ser(spec, vals):
         return (spec[0], vals, spec[1], spec[2])
 
-    body = panel(70, 100, 330, 210, "Durable appends per second", "1 KiB records, each commit waits for durability",
-                 [ser(b10, BATCH10_APS), ser(b1, DURABLE_APS)], "count",
+    body = panel(70, 100, 330, 210, "Durable appends per second",
+                 "1 KiB records; callbacks: 64 commits in flight per writer",
+                 [ser(b10, BATCH10_APS), ser(b1, DURABLE_APS), ser(cbk, CALLBACK_APS)], "count",
                  [(FIO_SYNC_4K_IOPS, "device limit: 155k synced 4 KiB writes/s (fio)")])
     body += panel(560, 100, 330, 210, "Bytes written per second (GB/s)", "the same runs, and async appends",
                   [ser(asy, ASYNC_GBS), ser(b10, BATCH10_GBS), ser(b1, DURABLE_GBS)], "",
                   [(FIO_DSYNC_1M_GBS, "device limit: 8.3 GB/s of O_DSYNC writes (fio)")])
-    body += legend(640, 30, [ser(b1, []), ser(b10, []), ser(asy, [])])
+    body += legend(560, 30, [ser(b1, []), ser(b10, []), ser(asy, []), ser(cbk, [])])
     open("docs/throughput.svg", "w").write(
         svg(980, 380, body, "Durable appends per second, and bytes written per second against the device limit, by writer threads"))
 

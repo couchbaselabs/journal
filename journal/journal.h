@@ -137,6 +137,17 @@ public:
     // the log has failed.
     Status Append(Slice payload, LSN& end);
 
+    // Runs once with the outcome of a durable append: OK, the log's write
+    // error, or Cancelled if the log is destroyed first.
+    using DurableCallback = std::function<void(Status)>;
+
+    // Append that calls onDurable once the record is durable, so a thread
+    // can keep many commits in flight without waiting. Durability is in LSN
+    // order, so a callback on a commit's last record covers the whole
+    // commit. onDurable is not called if Append returns an error. It runs on
+    // a flusher thread: it must be short and must not call the log.
+    Status Append(Slice payload, LSN& end, DurableCallback onDurable);
+
     // Fills one fragment in place: `lsn` is the fragment header's LSN,
     // `offset` its position in the payload, `dst` exactly `len` writable
     // bytes (not zeroed).
@@ -149,6 +160,11 @@ public:
     // span becomes padding readers skip, and its status is returned; the log
     // is not failed.
     Status AppendWith(size_t size, const FillFn& fill, LSN& end);
+    // AppendWith with a durability callback, as for Append.
+    Status AppendWith(size_t size,
+                      const FillFn& fill,
+                      LSN& end,
+                      DurableCallback onDurable);
 
     // End of this stream's last appended record (0 if none since open).
     LSN Tail() const;

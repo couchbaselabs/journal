@@ -12,6 +12,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <mutex>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -36,6 +37,12 @@ struct Args {
     int warmupSeconds = 15;
     bool syncOnCommit = true;
     int batch = 1; // appends per commit
+    // Commits each writer keeps in flight, acknowledged by NotifyDurable
+    // callbacks instead of WaitDurable. 0 waits for each commit.
+    int asyncCommit = 0;
+    // With --async-commit: register with Journal::NotifyDurable after the
+    // commit instead of passing the callback to its last Append.
+    bool notify = false;
     // The journal's own defaults, so a run without flags measures them.
     uint64_t segmentMB = Config{}.SegmentSize >> 20;
     uint32_t chunkKB = Config{}.ChunkSize >> 10;
@@ -94,7 +101,7 @@ uint64_t cpuUs() {
 void usage() {
     fprintf(stderr,
             "journal_bench [--path P] [--threads N] [--streams M] "
-            "[--size BYTES] [--batch N] [--seconds S] [--warmup-s S] [--no-sync-on-commit] "
+            "[--size BYTES] [--batch N] [--async-commit N] [--notify] [--seconds S] [--warmup-s S] [--no-sync-on-commit] "
             "[--segment-mb N] [--chunk-kb N] [--nchunks N] [--flushers N] "
             "[--flush-us N] [--min-flush-kb N] [--no-dio] [--fdatasync] "
             "[--no-prewrite] [--keep] [--trim-lag-mb N]\n");
@@ -123,6 +130,10 @@ int main(int argc, char** argv) {
             a.warmupSeconds = atoi(next().c_str());
         } else if (k == "--no-sync-on-commit") {
             a.syncOnCommit = false;
+        } else if (k == "--notify") {
+            a.notify = true;
+        } else if (k == "--async-commit") {
+            a.asyncCommit = std::max(0, atoi(next().c_str()));
         } else if (k == "--batch") {
             a.batch = std::max(1, atoi(next().c_str()));
         } else if (k == "--segment-mb") {
@@ -193,6 +204,9 @@ int main(int argc, char** argv) {
     struct alignas(128) WriterStats {
         std::vector<uint32_t> lat;
         uint64_t ops = 0;
+        // --async-commit: callbacks record from flusher threads under mu.
+        std::mutex mu;
+        std::atomic<int> inflight{0};
     };
     std::vector<WriterStats> stats(a.threads);
     std::atomic<int> errors{0};
@@ -204,6 +218,47 @@ int main(int argc, char** argv) {
             std::string payload(a.size, char('a' + t % 26));
             stats[t].lat.reserve(1 << 20);
             while (!go.load(std::memory_order_acquire)) {
+            }
+            WriterStats& ws = stats[t];
+            while (a.asyncCommit && !stop.load(std::memory_order_relaxed)) {
+                for (int n = ws.inflight.load(); n >= a.asyncCommit;
+                     n = ws.inflight.load()) {
+                    ws.inflight.wait(n);
+                }
+                auto t0 = Clock::now();
+                auto onDurable = [&ws, &a, &recording, &errors, t0](Status st) {
+                    if (!st) {
+                        errors++;
+                    } else if (recording.load(std::memory_order_relaxed)) {
+                        auto us = std::chrono::duration_cast<
+                                          std::chrono::microseconds>(
+                                          Clock::now() - t0)
+                                          .count();
+                        std::lock_guard<std::mutex> lk(ws.mu);
+                        ws.lat.push_back(uint32_t(us));
+                        ws.ops += a.batch;
+                    }
+                    ws.inflight.fetch_sub(1);
+                    ws.inflight.notify_one();
+                };
+                ws.inflight.fetch_add(1);
+                LSN end = 0;
+                Status r;
+                for (int i = 0; i < a.batch && r; i++) {
+                    if (i + 1 < a.batch || a.notify) {
+                        r = st.Append(payload, end);
+                    } else {
+                        r = st.Append(payload, end, onDurable);
+                    }
+                }
+                if (!r) {
+                    errors++;
+                    fprintf(stderr, "append: %s\n", r.String().c_str());
+                    return;
+                }
+                if (a.notify) {
+                    log->NotifyDurable(end, onDurable);
+                }
             }
             while (!stop.load(std::memory_order_relaxed)) {
                 auto t0 = Clock::now();
@@ -228,8 +283,11 @@ int main(int argc, char** argv) {
                     stats[t].ops += a.batch;
                 }
             }
-            if (!a.syncOnCommit) {
+            if (!a.syncOnCommit || a.asyncCommit) {
                 (void)st.WaitDurable(st.Tail());
+            }
+            for (int n = ws.inflight.load(); n > 0; n = ws.inflight.load()) {
+                ws.inflight.wait(n);
             }
         });
     }
@@ -282,13 +340,15 @@ int main(int argc, char** argv) {
     const uint64_t chunks = after.NChunkWrites - before.NChunkWrites;
     const uint64_t bytes = after.NWriteBytes - before.NWriteBytes;
 
-    printf("threads=%d streams=%d size=%d batch=%d sync_on_commit=%d chunk=%uK "
+    printf("threads=%d streams=%d size=%d batch=%d async_commit=%d%s sync_on_commit=%d chunk=%uK "
            "nchunks=%u flushers=%u flush=%lluus min_flush=%uK dio=%d mode=%s "
            "errors=%d\n",
            a.threads,
            a.streams,
            a.size,
            a.batch,
+           a.asyncCommit,
+           a.notify ? " notify" : "",
            int(a.syncOnCommit),
            a.chunkKB,
            a.numChunks,

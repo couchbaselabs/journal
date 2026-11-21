@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <atomic>
 #include <map>
+#include <optional>
 #include <random>
 #include <set>
 #include <thread>
@@ -649,4 +650,117 @@ TEST(ChunkRingTest, ASleepingWaiterOpensTheBatchWindow) {
     ring->Publish(std::move(*f), Status::OK());
     waiter.join();
     EXPECT_EQ(s.end, ring->Durable());
+}
+
+namespace {
+
+// Appends one record with a callback that records its status and Durable()
+// at the time it runs.
+struct Callback {
+    std::optional<Status> got;
+    LSN durableThen = 0;
+    int runs = 0;
+};
+
+Status appendWithCallback(ChunkRing& ring, RecordSpan& s, Callback& cb) {
+    DurableFn fn = [&ring, &cb](Status st) {
+        cb.got = st;
+        cb.durableThen = ring.Durable();
+        cb.runs++;
+    };
+    const auto copy = [](LSN, char* dst) {
+        dst[0] = 'a';
+        return Status::OK();
+    };
+    return ring.AppendWith(
+            1, 0, FirstFragment | LastFragment, 1, FillRef(copy), s, &fn);
+}
+
+} // namespace
+
+TEST(ChunkRingTest, CallbackRunsOnceWhenItsChunkPublishes) {
+    auto ring = makeRing();
+    RecordSpan s{};
+    Callback cb;
+    ASSERT_TRUE(appendWithCallback(*ring, s, cb));
+    EXPECT_EQ(0, cb.runs);
+    auto f = ring->TryClaim(ChunkRing::Urgency::Now);
+    ASSERT_TRUE(f);
+    ring->Publish(std::move(*f), Status::OK());
+    EXPECT_EQ(1, cb.runs);
+    ASSERT_TRUE(cb.got.has_value());
+    EXPECT_TRUE(*cb.got) << cb.got->String();
+    EXPECT_GE(cb.durableThen, s.end);
+}
+
+TEST(ChunkRingTest, CallbackOpensTheBatchWindow) {
+    auto ring = makeRing(4, 2, {std::chrono::hours(1), 0});
+    RecordSpan s{};
+    ASSERT_TRUE(ring->Append(1, 0, FirstFragment | LastFragment, "a", s));
+    EXPECT_FALSE(ring->TryClaim(ChunkRing::Urgency::Batched));
+    Callback cb;
+    ASSERT_TRUE(appendWithCallback(*ring, s, cb));
+    auto f = ring->TryClaim(ChunkRing::Urgency::Batched);
+    ASSERT_TRUE(f);
+    ring->Publish(std::move(*f), Status::OK());
+    EXPECT_EQ(1, cb.runs);
+}
+
+TEST(ChunkRingTest, CallbackGetsTheWriteError) {
+    auto ring = makeRing();
+    RecordSpan s{};
+    Callback cb;
+    ASSERT_TRUE(appendWithCallback(*ring, s, cb));
+    auto f = ring->TryClaim(ChunkRing::Urgency::Now);
+    ASSERT_TRUE(f);
+    ring->Publish(std::move(*f), Status(Status::IOError, "disk gone"));
+    ASSERT_TRUE(cb.got.has_value());
+    EXPECT_EQ(Status::IOError, cb.got->ErrorCode());
+}
+
+// A good write published behind a failed one is not durable.
+TEST(ChunkRingTest, CallbackBehindAFailedWriteGetsTheFailure) {
+    auto ring = makeRing();
+    RecordSpan a{}, b{};
+    ASSERT_TRUE(ring->Append(1, 0, FirstFragment | LastFragment, "a", a));
+    auto fa = ring->TryClaim(ChunkRing::Urgency::Now);
+    ASSERT_TRUE(fa);
+    Callback cb;
+    ASSERT_TRUE(appendWithCallback(*ring, b, cb));
+    auto fb = ring->TryClaim(ChunkRing::Urgency::Now);
+    ASSERT_TRUE(fb);
+    ring->Publish(std::move(*fb), Status::OK()); // waits for a
+    EXPECT_EQ(0, cb.runs);
+    ring->Publish(std::move(*fa), Status(Status::IOError, "disk gone"));
+    EXPECT_EQ(1, cb.runs);
+    ASSERT_TRUE(cb.got.has_value());
+    EXPECT_EQ(Status::IOError, cb.got->ErrorCode());
+}
+
+TEST(ChunkRingTest, CallbackOfAFailedFillNeverRuns) {
+    auto ring = makeRing();
+    RecordSpan s{};
+    int runs = 0;
+    DurableFn fn = [&runs](Status) { runs++; };
+    const auto fail = [](LSN, char*) {
+        return Status(Status::Invalid, "bad fill");
+    };
+    EXPECT_FALSE(ring->AppendWith(
+            1, 0, FirstFragment | LastFragment, 1, FillRef(fail), s, &fn));
+    auto f = ring->TryClaim(ChunkRing::Urgency::Now);
+    ASSERT_TRUE(f);
+    ring->Publish(std::move(*f), Status::OK());
+    EXPECT_EQ(0, runs);
+}
+
+TEST(ChunkRingTest, DestroyingTheRingCancelsPendingCallbacks) {
+    Callback cb;
+    {
+        auto ring = makeRing();
+        RecordSpan s{};
+        ASSERT_TRUE(appendWithCallback(*ring, s, cb));
+    }
+    EXPECT_EQ(1, cb.runs);
+    ASSERT_TRUE(cb.got.has_value());
+    EXPECT_EQ(Status::Cancelled, cb.got->ErrorCode());
 }

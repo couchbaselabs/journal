@@ -7,6 +7,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <thread>
+#include <vector>
 
 namespace journal::detail {
 
@@ -84,7 +85,36 @@ struct alignas(HotLine) ChunkRing::Chunk {
     Status writeStatus;
     Clock::time_point writtenAt;
     std::byte* data{nullptr};
+
+    // Callbacks of records in this generation, pushed before the record
+    // commits so the publish that frees the slot always takes them.
+    struct DurableNode {
+        DurableFn fn;
+        DurableNode* next;
+    };
+    alignas(HotLine) std::atomic<DurableNode*> callbacks{nullptr};
 };
+
+namespace {
+
+// Runs a taken list oldest first, then frees it.
+void RunCallbacks(ChunkRing::Chunk::DurableNode* list, const Status& s) {
+    ChunkRing::Chunk::DurableNode* fifo = nullptr;
+    while (list) {
+        auto* next = list->next;
+        list->next = fifo;
+        fifo = list;
+        list = next;
+    }
+    while (fifo) {
+        auto* next = fifo->next;
+        fifo->fn(s);
+        delete fifo;
+        fifo = next;
+    }
+}
+
+} // namespace
 
 struct ChunkRing::Counters {
     // Per append, so striped by thread.
@@ -168,6 +198,9 @@ ChunkRing::ChunkRing(const Geometry& geometry,
 
 ChunkRing::~ChunkRing() {
     for (uint32_t i = 0; i < numChunks; i++) {
+        RunCallbacks(chunks[i].callbacks.exchange(nullptr),
+                     Status(Status::Cancelled,
+                            "Journal: closed before the record was durable"));
         free(chunks[i].data);
     }
 }
@@ -264,7 +297,8 @@ Status ChunkRing::AppendWith(uint32_t streamId,
                              uint16_t flags,
                              uint32_t len,
                              FillRef fill,
-                             RecordSpan& span) {
+                             RecordSpan& span,
+                             DurableFn* onDurable) {
     if (failed.load(std::memory_order_acquire)) {
         return Failure();
     }
@@ -290,6 +324,9 @@ Status ChunkRing::AppendWith(uint32_t streamId,
                 AbortRecord(dst, lsn, streamId, txnSeq, epoch, len);
             }
             const bool exactFit = pos + n == capacity;
+            if (filled && onDurable) {
+                attachCallback(c, std::move(*onDurable));
+            }
             c.committed.fetch_add(n, std::memory_order_release);
             if (pos == 0) {
                 recordsWake.Bump();
@@ -398,6 +435,21 @@ bool ChunkRing::forceSeal(Chunk& c) {
     return true;
 }
 
+void ChunkRing::attachCallback(Chunk& c, DurableFn fn) {
+    auto* node = new Chunk::DurableNode{std::move(fn), nullptr};
+    node->next = c.callbacks.load(std::memory_order_relaxed);
+    while (!c.callbacks.compare_exchange_weak(node->next,
+                                              node,
+                                              std::memory_order_release,
+                                              std::memory_order_relaxed)) {
+    }
+    // As a WaitDurable sleeper would: once per generation.
+    if (!c.awaited.load(std::memory_order_relaxed) &&
+        !c.awaited.exchange(true, std::memory_order_acq_rel)) {
+        napWake.Bump(1);
+    }
+}
+
 bool ChunkRing::windowOpen(const Chunk& c) const {
     if (c.awaited.load(std::memory_order_acquire)) {
         return true;
@@ -475,6 +527,9 @@ void ChunkRing::Publish(Flush&& flush, const Status& writeStatus) {
     // the whole written prefix. Wakes are syscalls, so done after the lock.
     uint64_t first;
     uint64_t last;
+    // Callback lists of the generations this call publishes, with their
+    // write status; run after the lock and the wakes.
+    std::vector<std::pair<Chunk::DurableNode*, Status>> done;
     {
         std::lock_guard<std::mutex> lk(publishMutex);
         first = publishGen.load(std::memory_order_relaxed);
@@ -500,6 +555,10 @@ void ChunkRing::Publish(Flush&& flush, const Status& writeStatus) {
             } else if (!failed.load(std::memory_order_acquire)) {
                 durable.store(c.durableTo, std::memory_order_release);
             }
+            if (auto* list = c.callbacks.exchange(nullptr,
+                                                  std::memory_order_acq_rel)) {
+                done.emplace_back(list, c.writeStatus);
+            }
             c.writeStatus = Status::OK();
             c.state.store(Free, std::memory_order_release);
             publishGen.store(g + 1, std::memory_order_release);
@@ -517,6 +576,11 @@ void ChunkRing::Publish(Flush&& flush, const Status& writeStatus) {
             p.word.Bump();
         }
         c.state.notify_all();
+    }
+    // Before inFlight drops: the ring may be destroyed once Drained() holds.
+    // A good write behind a failed one is not durable either.
+    for (auto& [list, s] : done) {
+        RunCallbacks(list, s && Failed() ? Failure() : s);
     }
     // In flight until published, not until written: else an out-of-order
     // flusher claims at once and seals the active chunk early. After the

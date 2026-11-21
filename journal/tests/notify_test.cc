@@ -293,3 +293,52 @@ TEST_F(NotifyTest, EveryRegistrationFiresExactlyOnceUnderLoad) {
     EXPECT_EQ(0, notOnce);
     EXPECT_GT(log->GetStats().NChunkWrites, 1u);
 }
+
+// Append's callback: once per record, after Durable() covers it, with no
+// waiter and without waiting out the batch window.
+TEST_F(NotifyTest, AppendCallbacksFireOnceEachAfterTheRecordIsDurable) {
+    config.MinFlushInterval = std::chrono::seconds(10);
+    auto log = open();
+    constexpr int Threads = 8;
+    constexpr int PerThread = 2000;
+    // A callback may run before Append returns, so it records Durable() and
+    // the check against the record's end comes after.
+    std::vector<std::vector<LSN>> ends(Threads, std::vector<LSN>(PerThread));
+    std::vector<std::vector<LSN>> seen(Threads, std::vector<LSN>(PerThread));
+    std::vector<std::vector<std::atomic<int>>> runs(Threads);
+    for (auto& r : runs) {
+        r = std::vector<std::atomic<int>>(PerThread);
+    }
+    std::atomic<int> fired{0};
+    std::atomic<int> failed{0};
+    std::vector<std::thread> threads;
+    for (int t = 0; t < Threads; t++) {
+        threads.emplace_back([&, t] {
+            auto s = stream(*log, uint32_t(t));
+            for (int i = 0; i < PerThread; i++) {
+                Journal* j = log.get();
+                ASSERT_TRUE(s->Append(std::string(64, 'x'),
+                                      ends[t][i],
+                                      [&, j, t, i](Status st) {
+                                          seen[t][i] = j->Durable();
+                                          if (!st) {
+                                              failed++;
+                                          }
+                                          runs[t][i]++;
+                                          fired++;
+                                      }));
+            }
+        });
+    }
+    for (auto& t : threads) {
+        t.join();
+    }
+    ASSERT_TRUE(waitFor([&] { return fired.load() == Threads * PerThread; }));
+    EXPECT_EQ(0, failed.load());
+    for (int t = 0; t < Threads; t++) {
+        for (int i = 0; i < PerThread; i++) {
+            ASSERT_EQ(1, runs[t][i].load()) << t << " " << i;
+            ASSERT_GE(seen[t][i], ends[t][i]) << t << " " << i;
+        }
+    }
+}

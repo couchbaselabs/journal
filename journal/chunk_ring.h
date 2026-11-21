@@ -24,6 +24,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -46,6 +47,10 @@ struct RecordSpan {
     LSN begin;
     LSN end;
 };
+
+// Runs once with a record's outcome: OK when durable, the write error, or
+// Cancelled if the ring is destroyed first.
+using DurableFn = std::function<void(Status)>;
 
 // Non-owning ref to a `Status(LSN, char* dst)` that fills a reserved
 // record's payload. Never stored, so an append allocates nothing.
@@ -129,12 +134,18 @@ public:
     // and must not touch the log. If it fails the record becomes an abort
     // pad, is published, `span` is set, the ring is not failed, and fill's
     // status is returned. Requires len <= geometry.MaxFragmentPayload().
+    //
+    // A non-null `onDurable` is moved onto the record's chunk if the record
+    // is committed, and runs on the thread that publishes the chunk; it must
+    // be short and must not call the ring. It opens the chunk's batch window
+    // like a WaitDurable sleeper.
     Status AppendWith(uint32_t streamId,
                       uint32_t txnSeq,
                       uint16_t flags,
                       uint32_t len,
                       FillRef fill,
-                      RecordSpan& span);
+                      RecordSpan& span,
+                      DurableFn* onDurable = nullptr);
 
     // AppendWith that copies `payload`.
     Status Append(uint32_t streamId,
@@ -195,6 +206,8 @@ private:
     void rotate(Chunk& closing, bool endSegment = false);
     bool forceSeal(Chunk& chunk);
     bool windowOpen(const Chunk& chunk) const;
+    // Pushes fn onto c's callbacks and opens c's batch window.
+    void attachCallback(Chunk& c, DurableFn fn);
 
     const Geometry geometry;
     const uint32_t numChunks;

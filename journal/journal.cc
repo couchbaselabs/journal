@@ -402,16 +402,27 @@ Stream::~Stream() {
 }
 
 Status Stream::Append(Slice payload, LSN& end) {
+    return Append(payload, end, nullptr);
+}
+
+Status Stream::Append(Slice payload, LSN& end, DurableCallback onDurable) {
     const auto copy = [&payload](LSN, size_t offset, char* dst, size_t len) {
         if (len) {
             memcpy(dst, payload.Data() + offset, len);
         }
         return Status::OK();
     };
-    return AppendWith(payload.Len(), copy, end);
+    return AppendWith(payload.Len(), copy, end, std::move(onDurable));
 }
 
 Status Stream::AppendWith(size_t size, const FillFn& fill, LSN& end) {
+    return AppendWith(size, fill, end, nullptr);
+}
+
+Status Stream::AppendWith(size_t size,
+                          const FillFn& fill,
+                          LSN& end,
+                          DurableCallback onDurable) {
     Journal::Impl& d = *log->impl;
     if (d.config.ReadOnly) {
         return ReadOnlyStatus();
@@ -432,12 +443,15 @@ Status Stream::AppendWith(size_t size, const FillFn& fill, LSN& end) {
         const auto fragment = [&](LSN lsn, char* dst) {
             return fill(lsn, offset, dst, len);
         };
+        // On the last fragment: its end covers the record.
+        const bool last = offset + len == size;
         Status s = d.ring->AppendWith(entry->id,
                                       seq,
                                       flags,
                                       static_cast<uint32_t>(len),
                                       FillRef(fragment),
-                                      span);
+                                      span,
+                                      last && onDurable ? &onDurable : nullptr);
         if (!s) {
             return s;
         }

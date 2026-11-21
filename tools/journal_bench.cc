@@ -188,8 +188,13 @@ int main(int argc, char** argv) {
     }
 
     std::atomic<bool> go{false}, stop{false}, recording{false};
-    std::vector<std::vector<uint32_t>> lat(a.threads);
-    std::vector<uint64_t> ops(a.threads, 0);
+    // One cache line pair per writer: packed counters would bounce between
+    // writers on every append and throttle the journal being measured.
+    struct alignas(128) WriterStats {
+        std::vector<uint32_t> lat;
+        uint64_t ops = 0;
+    };
+    std::vector<WriterStats> stats(a.threads);
     std::atomic<int> errors{0};
     std::vector<std::thread> threads;
     for (int t = 0; t < a.threads; t++) {
@@ -197,7 +202,7 @@ int main(int argc, char** argv) {
             detail::SetThreadName("jb:writer:" + std::to_string(t));
             Stream& st = *streams[t % a.streams];
             std::string payload(a.size, char('a' + t % 26));
-            lat[t].reserve(1 << 20);
+            stats[t].lat.reserve(1 << 20);
             while (!go.load(std::memory_order_acquire)) {
             }
             while (!stop.load(std::memory_order_relaxed)) {
@@ -219,8 +224,8 @@ int main(int argc, char** argv) {
                     return;
                 }
                 if (recording.load(std::memory_order_relaxed)) {
-                    lat[t].push_back(uint32_t(us));
-                    ops[t] += a.batch;
+                    stats[t].lat.push_back(uint32_t(us));
+                    stats[t].ops += a.batch;
                 }
             }
             if (!a.syncOnCommit) {
@@ -269,8 +274,8 @@ int main(int argc, char** argv) {
     uint64_t totOps = 0;
     std::vector<uint32_t> all;
     for (int t = 0; t < a.threads; t++) {
-        totOps += ops[t];
-        all.insert(all.end(), lat[t].begin(), lat[t].end());
+        totOps += stats[t].ops;
+        all.insert(all.end(), stats[t].lat.begin(), stats[t].lat.end());
     }
     auto p = pct(all);
     const uint64_t syncs = after.NSyncs - before.NSyncs;

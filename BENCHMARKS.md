@@ -1,7 +1,6 @@
 # Journal benchmarks
 
-Measured with `tools/journal_bench` on 2026-11-20: the journal at commit
-`6fe7adf`, the benchmark at `3be10ab`.
+Measured with `tools/journal_bench` on 2026-11-21 at commit `dc52285`.
 
 ## Setup
 
@@ -34,9 +33,10 @@ Measured with `tools/journal_bench` on 2026-11-20: the journal at commit
 | 1 MiB writes, not synced | `--rw=write --bs=1m --ioengine=libaio --iodepth=8 --numjobs=8` | 8.73 GB/s |
 
 A log that synced every commit separately would stop near 155k commits/s.
-The journal reaches 1.54M durable commits/s at 128 threads, 10 times that,
+The journal reaches 1.59M durable commits/s at 128 threads, 10 times that,
 because one chunk write carries many commits. With async appends it writes
-up to 8.05 GB/s, 97% of the device's synced 1 MiB write bandwidth.
+up to 8.47 GB/s: more than `fio`'s synced 1 MiB writes, and 97% of its
+unsynced ones.
 
 ## 1 KiB records by concurrency
 
@@ -44,40 +44,40 @@ Durable, one record per commit:
 
 | Threads | Commits/s | Payload MB/s | Device writes/s | p50 µs | p99 µs | p99.9 µs | CPU µs/commit |
 |---|---|---|---|---|---|---|---|
-| 1 | 74k | 76 | 74k | 12 | 25 | 33 | 12.2 |
-| 2 | 84k | 86 | 83k | 23 | 38 | 84 | 19.2 |
-| 4 | 164k | 167 | 88k | 23 | 38 | 49 | 12.8 |
-| 8 | 309k | 316 | 135k | 24 | 45 | 92 | 12.0 |
-| 16 | 536k | 549 | 197k | 27 | 57 | 108 | 11.8 |
-| 32 | 828k | 848 | 283k | 35 | 91 | 125 | 13.1 |
-| 64 | 1.17M | 1,198 | 256k | 51 | 113 | 147 | 12.7 |
-| 128 | 1.54M | 1,575 | 171k | 76 | 190 | 257 | 11.0 |
+| 1 | 71k | 73 | 71k | 13 | 33 | 43 | 12.5 |
+| 2 | 84k | 87 | 84k | 23 | 37 | 48 | 19.2 |
+| 4 | 166k | 170 | 92k | 23 | 38 | 50 | 13.0 |
+| 8 | 311k | 318 | 138k | 24 | 43 | 56 | 12.1 |
+| 16 | 544k | 557 | 207k | 27 | 49 | 81 | 12.1 |
+| 32 | 831k | 851 | 281k | 36 | 64 | 112 | 13.4 |
+| 64 | 1.16M | 1,192 | 252k | 52 | 94 | 117 | 13.0 |
+| 128 | 1.59M | 1,629 | 178k | 75 | 159 | 200 | 11.2 |
 
 Durable, ten records per commit (`--batch 10`):
 
 | Threads | Appends/s | Commits/s | Payload MB/s | Device writes/s | p50 µs | p99 µs | p99.9 µs |
 |---|---|---|---|---|---|---|---|
-| 1 | 496k | 50k | 508 | 50k | 19 | 30 | 87 |
-| 2 | 618k | 62k | 633 | 62k | 31 | 51 | 99 |
-| 4 | 986k | 99k | 1,009 | 52k | 39 | 62 | 105 |
-| 8 | 1.53M | 153k | 1,563 | 49k | 50 | 99 | 145 |
-| 16 | 2.29M | 229k | 2,341 | 69k | 67 | 129 | 165 |
-| 32 | 3.05M | 305k | 3,126 | 105k | 105 | 158 | 191 |
-| 64 | 3.64M | 364k | 3,723 | 75k | 176 | 304 | 364 |
-| 128 | 4.45M | 445k | 4,555 | 47k | 275 | 520 | 703 |
+| 1 | 494k | 49k | 506 | 49k | 19 | 30 | 49 |
+| 2 | 609k | 61k | 623 | 61k | 31 | 57 | 105 |
+| 4 | 969k | 97k | 993 | 52k | 39 | 66 | 100 |
+| 8 | 1.52M | 152k | 1,561 | 50k | 50 | 93 | 142 |
+| 16 | 2.32M | 232k | 2,379 | 65k | 67 | 100 | 138 |
+| 32 | 3.12M | 312k | 3,192 | 107k | 104 | 144 | 171 |
+| 64 | 3.70M | 370k | 3,785 | 76k | 174 | 300 | 358 |
+| 128 | 4.55M | 455k | 4,663 | 49k | 269 | 514 | 701 |
 
 Async, appends never wait (`--no-sync-on-commit`). Latency is the append call:
 
-| Threads | Appends/s | Payload MB/s | Written MB/s | p50 µs | p99.9 µs |
-|---|---|---|---|---|---|
-| 1 | 3.12M | 3,200 | 3,309 | 0 | 0 |
-| 2 | 3.45M | 3,535 | 3,655 | 0 | 1 |
-| 4 | 5.35M | 5,474 | 5,653 | 0 | 1 |
-| 8 | 7.50M | 7,684 | 7,924 | 0 | 3 |
-| 16 | 7.17M | 7,343 | 7,574 | 1 | 9 |
-| 32 | 7.45M | 7,633 | 7,872 | 2 | 687 |
-| 64 | 7.40M | 7,582 | 7,820 | 2 | 1,763 |
-| 128 | 7.31M | 7,483 | 7,721 | 2 | 4,871 |
+| Threads | Appends/s | Payload MB/s | Written MB/s | p50 µs | p99.9 µs | CPU µs/append | Cores |
+|---|---|---|---|---|---|---|---|
+| 1 | 3.03M | 3,105 | 3,211 | 0 | 0 | 0.5 | 1.5 |
+| 2 | 3.53M | 3,611 | 3,733 | 0 | 1 | 0.7 | 2.5 |
+| 4 | 5.28M | 5,405 | 5,581 | 0 | 1 | 0.9 | 4.6 |
+| 8 | 8.01M | 8,203 | 8,458 | 0 | 3 | 1.0 | 8.1 |
+| 16 | 8.02M | 8,210 | 8,467 | 1 | 9 | 1.5 | 12.1 |
+| 32 | 7.60M | 7,783 | 8,028 | 2 | 640 | 2.7 | 20.3 |
+| 64 | 7.64M | 7,828 | 8,074 | 2 | 962 | 3.1 | 24.0 |
+| 128 | 7.57M | 7,749 | 7,993 | 2 | 3,384 | 3.2 | 24.2 |
 
 ## Past 128 writers
 
@@ -85,19 +85,44 @@ Durable throughput peaks near 512 writers:
 
 | Threads | Batch 1 commits/s | Written GB/s | p50 / p99.9 µs | Batch 10 appends/s | Written GB/s | p50 / p99.9 µs | Async written GB/s |
 |---|---|---|---|---|---|---|---|
-| 128 | 1.54M | 2.01 | 76 / 257 | 4.45M | 4.80 | 275 / 703 | 7.72 |
-| 256 | 1.89M | 2.24 | 122 / 441 | 5.67M | 6.05 | 442 / 1,166 | 7.80 |
-| 512 | 2.15M | 2.40 | 214 / 792 | 6.64M | 7.05 | 724 / 1,963 | 8.05 |
-| 1024 | 2.12M | 2.31 | 423 / 1,595 | 6.35M | 6.73 | 1,549 / 3,446 | 7.89 |
-| 2048 | 1.93M | 2.07 | 966 / 3,326 | 6.20M | 6.56 | 3,219 / 6,659 | 7.56 |
+| 128 | 1.59M | 2.08 | 75 / 200 | 4.55M | 4.91 | 269 / 701 | 7.99 |
+| 256 | 1.91M | 2.26 | 121 / 432 | 5.76M | 6.14 | 431 / 1,103 | 7.65 |
+| 512 | 2.19M | 2.45 | 208 / 790 | 6.78M | 7.20 | 703 / 1,957 | 7.76 |
+| 1024 | 2.15M | 2.34 | 417 / 1,609 | 6.38M | 6.76 | 1,525 / 3,436 | 8.06 |
+| 2048 | 1.95M | 2.09 | 948 / 3,358 | 6.31M | 6.67 | 3,132 / 6,530 | 7.60 |
 
 With one record per commit, the limit is the CPU cost of waiting, not the
 device. Each commit sleeps on a futex and is woken. An unpinned profile at
 512 writers showed about 12 µs of CPU per commit, with 69% of the writers'
 CPU in the kernel, while the drives took only 63k writes/s of about 35 KB
 with three in flight. Ten records per commit share one sleep and wake, so
-batch 10 gets further: 7.05 GB/s at 512 writers, 85% of `fio`'s synced
+batch 10 gets further: 7.20 GB/s at 512 writers, 87% of `fio`'s synced
 bandwidth.
+
+## Commits without blocking a thread
+
+`Append(payload, end, onDurable)` runs a callback once the record is
+durable, so a few threads keep many commits in flight
+(`--async-commit N`: each writer keeps N commits in flight and starts the
+next as callbacks land). One record per commit:
+
+| Writers × in flight | Commits/s | p50 µs | p99 µs | p99.9 µs | CPU µs/commit | Cores |
+|---|---|---|---|---|---|---|
+| 1 × 64 | 862k | 31 | 73 | 120 | 8.9 | 7.7 |
+| 2 × 64 | 1.61M | 49 | 123 | 189 | 5.0 | 8.1 |
+| 4 × 16 | 1.34M | 40 | 89 | 126 | 6.9 | 9.2 |
+| 4 × 64 | 2.20M | 92 | 272 | 371 | 3.7 | 8.1 |
+| 4 × 256 | 2.22M | 340 | 1,229 | 1,542 | 2.6 | 5.8 |
+| 8 × 64 | 2.10M | 207 | 687 | 828 | 4.4 | 9.2 |
+| 16 × 16 | 1.95M | 111 | 348 | 431 | 6.5 | 12.6 |
+
+Four writers with 64 commits each in flight match the blocking peak, which
+takes 512 threads (2.19M commits/s, p50 208 µs, 18 cores), at under half
+the latency and CPU. Two writers match 128 blocking threads. Past about 2.2M
+commits/s, more in flight only adds latency. `Journal::NotifyDurable`
+registered after each commit instead reaches 0.62M commits/s with 8 × 256:
+it never opens the batch window, so each commit waits out
+`MinFlushInterval`, and every registration takes one shared mutex.
 
 ## Choose the number of flushers
 
@@ -108,12 +133,12 @@ one adds some CPU per commit. Pinned, single runs:
 
 | Flushers, chunks | Batch 1, 8 threads | Batch 1, 128 threads | Batch 10, 128 threads |
 |---|---|---|---|
-| 4, 8 (default) | 324k/s, 3.2 cores | 1.43M/s, 10 cores | 3.05M/s |
-| 8, 16 | 321k/s, 3.7 cores | 1.58M/s, 13 cores | 3.65M/s |
-| 16, 32 | 309k/s, 3.7 cores | 1.54M/s, 17 cores | 4.45M/s |
-| 32, 64 | 280k/s, 3.6 cores | 1.50M/s, 21 cores | 5.22M/s |
+| 4, 8 (default) | 319k/s, 3.1 cores | 1.45M/s, 10 cores | 3.06M/s |
+| 8, 16 | 319k/s, 3.6 cores | 1.61M/s, 13 cores | 3.68M/s |
+| 16, 32 | 311k/s, 3.8 cores | 1.59M/s, 18 cores | 4.55M/s |
+| 32, 64 | 301k/s, 3.9 cores | 1.50M/s, 21 cores | 5.28M/s |
 
 With one record per commit, 8 and 16 flushers are within single-run noise
 of each other. With ten records per commit, more flushers keep helping:
-16 reach 4.45M appends/s at 128 threads and 32 reach 5.22M. These pages use
+16 reach 4.55M appends/s at 128 threads and 32 reach 5.28M. These pages use
 16.

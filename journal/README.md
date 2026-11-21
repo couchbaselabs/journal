@@ -35,8 +35,11 @@ s = stream->AppendWith(size, [&](LSN lsn, size_t off, char* dst, size_t len) {
     return seal(lsn, off, dst, len);           // fill in place, once per fragment
 }, end);
 s = stream->WaitDurable(end);                  // group commit; may lead
-log->NotifyDurable(end, [=](Status s) {        // or ack without a thread
-    reply(s);
+s = stream->Append(Slice(batch), end, [=](Status s) {
+    reply(s);                                  // async notify: no thread waits
+});
+log->NotifyDurable(end, [=](Status s) {        // observe an LSN, no flush
+    progress(s);
 });
 
 LSN newSegment;
@@ -82,24 +85,31 @@ claimed and unpublished at once.
 
 Background flushers hold a chunk open for `MinFlushInterval`, or until
 `MinFlushBytes` (that floor expires after eight intervals), so concurrent
-commits share a write. The first waiter on an open chunk opens the window
-at once. Idle flushers sleep, so an idle journal uses no CPU.
+commits share a write. A waiter or an async-notify callback opens the
+window at once. Idle flushers sleep, so an idle journal uses no CPU.
 
 Chunk writes use `O_DSYNC` (and `O_DIRECT` with `UseDirectIO`), or
 `fdatasync` under `Durability::FDataSync`. The maintenance thread prepares
 the next segment once the current one is a quarter used. A write error
 latches: `Append` and `WaitDurable` return it and `Durable()` stops.
 
-## Durability callbacks
+## Async notify
 
-`NotifyDurable(lsn, fn)` acknowledges durability without a waiting thread.
-fn runs once: OK on the thread that publishes the chunk holding `lsn`
-(inline if `lsn` is already durable), the latched error if the log fails
-first, or `Cancelled` if the log closes first. It never opens the batch
-window, so it rides the configured batching. fn must be short and must not
-call the log. Callbacks may run on the calling thread of `WaitDurable` or
-`NotifyDurable`, so do not call either while holding a lock a callback
-takes.
+`Append(payload, end, onDurable)` and the matching `AppendWith` commit
+without blocking a thread. onDurable runs once on the thread that
+publishes the record's chunk (a flusher, or a `WaitDurable` caller writing
+it): OK when the record is durable, the latched error if the log fails
+first (including a good write published behind a failed one), or
+`Cancelled` if the log closes first. It is not called when `Append`
+returns an error. Durability is in LSN order, so a commit of
+several records needs a callback only on its last. onDurable must be short
+and must not call the log.
+
+`NotifyDurable(lsn, fn)` observes durability at any LSN, with the same
+outcomes, inline if `lsn` is already durable. It never opens the batch
+window, so it rides the configured batching. Callbacks may run on the
+calling thread of `WaitDurable` or `NotifyDurable`, so do not call either
+while holding a lock a callback takes.
 
 ## On disk
 

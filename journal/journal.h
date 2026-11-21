@@ -270,7 +270,8 @@ public:
     // fn may run on a WaitDurable/NotifyDurable caller's thread, so do not
     // call those holding a lock fn takes. fn must be short and must not wait
     // on the log: it may be on the only flusher. Unlike WaitDurable this does
-    // not force a flush.
+    // not force a flush; to acknowledge a commit, pass a callback to
+    // Stream::Append, which does.
     void NotifyDurable(LSN lsn, std::function<void(Status)> fn);
 
     Stats GetStats() const;

@@ -10,10 +10,11 @@ Each writer waits only for its own records, and the device sees a few large,
 aligned writes instead of one small sync per commit.
 
 On three NVMe drives that sustain 155k synced 4 KiB writes per second, Journal
-makes 1.54M 1 KiB commits per second durable at 128 writers, with a p99.9
-latency of 0.26 ms, and up to 2.15M at 512. With ten records per commit, it
-makes up to 6.6M records per second durable. When appends do not wait, it
-writes up to 8.05 GB/s, 97% of the drives' synced write bandwidth.
+makes 1.59M 1 KiB commits per second durable at 128 writers, with a p99.9
+latency of 0.2 ms. With commit callbacks, four threads make 2.2M commits per
+second durable. With ten records per commit, it makes up to 6.8M records per
+second durable. When appends do not wait, it writes up to 8.5 GB/s, 97% of
+what `fio` writes to the drives without syncing.
 
 ![Durable appends per second, and bytes written per second against the device limit, by writer threads](docs/throughput.svg)
 
@@ -42,9 +43,11 @@ writes up to 8.05 GB/s, 97% of the drives' synced write bandwidth.
 ## Features
 
 - Any number of streams in one log, each with an id that you choose.
-- Two ways to wait for durability: `WaitDurable` blocks the caller, and
-  `NotifyDurable` runs a callback. A server can use callbacks to acknowledge
-  requests without a thread per request.
+- Two ways to commit: `WaitDurable` blocks the caller, and `Append` can take
+  a callback that runs once the record is durable. With callbacks, a few
+  threads keep thousands of commits in flight instead of one thread per
+  commit. `NotifyDurable` runs a callback at any LSN without forcing a
+  write.
 - `AppendWith` fills a record in place, at its final position in the log.
   Use it for payloads that depend on that position, such as encryption.
 - One scan replays every stream. A tailing reader can resume without losing a
@@ -74,6 +77,10 @@ s = log->OpenStream(17, stream);
 LSN end;
 s = stream->Append(Slice(record), end);
 s = stream->WaitDurable(end);          // shares one device write with other writers
+
+s = stream->Append(Slice(record), end, [=](Status st) {
+    reply(st);                         // or acknowledge without blocking a thread
+});
 
 log->Trim(oldestNeeded);               // reclaims segments below this LSN
 ```
@@ -131,7 +138,7 @@ These results come from `journal_bench` on one host: 80 cores, Ubuntu 24.04,
 gcc 13, a Release build, and md RAID0 over three Dell P4610 NVMe drives with
 xfs. Each run used 1 KiB records, 32 streams, 8 MiB chunks, 16 flushers, and
 32 chunks, with direct IO and `O_DSYNC`. The library defaults are 4 flushers
-and 8 chunks, which reach 1.43M durable commits per second at 128 threads.
+and 8 chunks, which reach 1.45M durable commits per second at 128 threads.
 [`BENCHMARKS.md`](BENCHMARKS.md) compares flusher counts.
 
 ### Compared with the device
@@ -140,8 +147,8 @@ and 8 chunks, which reach 1.43M durable commits per second at 128 threads.
 
 | Workload | Device (fio) | Journal |
 |---|---|---|
-| Small durable writes | 155k synced 4 KiB writes/s, p50 395 µs | 1.54M durable 1 KiB commits/s, p50 76 µs |
-| Write bandwidth | 8.31 GB/s with 1 MiB synced writes | 8.05 GB/s with async 1 KiB appends |
+| Small durable writes | 155k synced 4 KiB writes/s, p50 395 µs | 1.59M durable 1 KiB commits/s, p50 75 µs |
+| Write bandwidth | 8.31 GB/s with 1 MiB synced writes | 8.47 GB/s with async 1 KiB appends |
 
 A log that synced each commit separately would stop near the device's 155k
 synced writes per second. Group commit lets the journal go 10 times past
@@ -152,17 +159,22 @@ commits share each device write.
 
 | Threads | Durable commits/s | p50 / p99.9 (µs) | Durable appends/s, 10 per commit | Async appends/s |
 |---|---|---|---|---|
-| 1 | 74k | 12 / 33 | 496k | 3.12M |
-| 8 | 309k | 24 / 92 | 1.53M | 7.50M |
-| 32 | 828k | 35 / 125 | 3.05M | 7.45M |
-| 64 | 1.17M | 51 / 147 | 3.64M | 7.40M |
-| 128 | 1.54M | 76 / 257 | 4.45M | 7.31M |
-| 512 | 2.15M | 214 / 792 | 6.64M | 7.62M |
+| 1 | 71k | 13 / 43 | 494k | 3.03M |
+| 8 | 311k | 24 / 56 | 1.52M | 8.01M |
+| 32 | 831k | 36 / 112 | 3.12M | 7.60M |
+| 64 | 1.16M | 52 / 117 | 3.70M | 7.64M |
+| 128 | 1.59M | 75 / 200 | 4.55M | 7.57M |
+| 512 | 2.19M | 208 / 790 | 6.78M | 7.35M |
 
-Durable throughput keeps rising past 128 writers and peaks near 512: 2.15M
-commits/s with one record per commit and 6.6M appends/s (7.05 GB/s) with ten.
+Durable throughput keeps rising past 128 writers and peaks near 512: 2.19M
+commits/s with one record per commit and 6.8M appends/s (7.2 GB/s) with ten.
 With one record per commit, the limit is the CPU cost of putting each
 waiting writer to sleep and waking it, not the device.
+
+Commit callbacks remove that cost: a thread appends, passes a callback, and
+moves on. Four threads with 64 commits each in flight make 2.2M commits/s
+durable at p50 92 µs on 8 cores, where blocking threads need 512 threads,
+p50 208 µs and 18 cores for the same rate.
 
 [`BENCHMARKS.md`](BENCHMARKS.md) has every thread count, the commit latency
 with ten records per commit, runs up to 2048 writers, the device writes

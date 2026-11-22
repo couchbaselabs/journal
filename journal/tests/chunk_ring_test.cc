@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <ctime>
 #include <map>
 #include <optional>
 #include <random>
@@ -447,6 +448,43 @@ TEST(ChunkRingTest, WaitDurableWakesForItsOwnChunk) {
     ring->Publish(std::move(*f2), Status::OK());
     waiter.join();
     EXPECT_EQ(second.end, ring->Durable());
+}
+
+// An LSN past the last durable record but below the next chunk's base, such
+// as one in a chunk's padding, has no chunk holding it. The waiter sleeps on
+// the next chunk instead of spinning, and that chunk's publish releases it.
+TEST(ChunkRingTest, WaitDurableSleepsPastTheLastRecord) {
+    auto ring = makeRing();
+    RecordSpan first{}, second{};
+    ASSERT_TRUE(ring->Append(1, 0, FirstFragment | LastFragment, "a", first));
+    auto f1 = ring->TryClaim(ChunkRing::Urgency::Now);
+    ASSERT_TRUE(f1);
+    ring->Publish(std::move(*f1), Status::OK());
+    ASSERT_EQ(first.end, ring->Durable());
+    const LSN gap = first.end + 8;
+
+    std::atomic<bool> woke{false};
+    std::atomic<int64_t> cpuNs{0};
+    std::thread waiter([&] {
+        timespec a{}, b{};
+        clock_gettime(CLOCK_THREAD_CPUTIME_ID, &a);
+        ring->WaitDurable(gap);
+        clock_gettime(CLOCK_THREAD_CPUTIME_ID, &b);
+        cpuNs.store((b.tv_sec - a.tv_sec) * 1'000'000'000LL +
+                    (b.tv_nsec - a.tv_nsec));
+        woke.store(true);
+    });
+    std::this_thread::sleep_for(200ms);
+    EXPECT_FALSE(woke.load());
+    ASSERT_TRUE(ring->Append(1, 1, FirstFragment | LastFragment, "b", second));
+    EXPECT_GT(second.begin, first.end);
+    auto f2 = ring->TryClaim(ChunkRing::Urgency::Now);
+    ASSERT_TRUE(f2);
+    ring->Publish(std::move(*f2), Status::OK());
+    waiter.join();
+    EXPECT_EQ(second.end, ring->Durable());
+    // A spinning waiter burns the whole 200 ms.
+    EXPECT_LT(cpuNs.load(), 50'000'000);
 }
 
 TEST(ChunkRingTest, ManyWritersAndOutOfOrderFlushersLoseNothing) {

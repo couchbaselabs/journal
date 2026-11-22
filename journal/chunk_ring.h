@@ -197,9 +197,10 @@ public:
 
 private:
     Chunk& slot(uint64_t gen) const;
-    // The unpublished chunk whose bytes include lsn - 1, or nullptr once it
-    // has published.
-    const Chunk* holding(LSN lsn) const;
+    // The unpublished chunk whose bytes include lsn - 1; if none, the oldest
+    // unpublished chunk; nullptr if every chunk has published. Sets gen to
+    // the returned chunk's generation.
+    const Chunk* holding(LSN lsn, uint64_t& gen) const;
     // Makes g+1 active; called only by g's closer. endSegment: add a
     // SegmentEnd marker (caller left room after `closing.end`) and start g+1
     // in the next segment.

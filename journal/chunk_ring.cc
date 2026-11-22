@@ -602,29 +602,35 @@ LSN ChunkRing::Durable() const {
     return durable.load(std::memory_order_acquire);
 }
 
-const ChunkRing::Chunk* ChunkRing::holding(LSN lsn) const {
+const ChunkRing::Chunk* ChunkRing::holding(LSN lsn, uint64_t& gen) const {
     // Newest first. A live slot under gen g has g's base (rotate stores base
     // before state) or a later one past lsn, so the first base below lsn
     // holds it.
     const uint64_t active = activeGen.load(std::memory_order_acquire);
     const uint64_t oldest = publishGen.load(std::memory_order_acquire);
+    const Chunk* oldestLive = nullptr;
     for (uint64_t g = active + 1; g-- > oldest;) {
         const Chunk& c = slot(g);
         if (c.gen.load(std::memory_order_acquire) != g ||
             c.state.load(std::memory_order_acquire) == Free) {
             continue;
         }
+        gen = g;
+        oldestLive = &c;
         if (c.base.load(std::memory_order_relaxed) < lsn) {
             return &c;
         }
     }
-    return nullptr;
+    // lsn is past every unpublished chunk's records (padding, or a chunk not
+    // yet written to): the oldest one's publish is the next to move Durable().
+    return oldestLive;
 }
 
 void ChunkRing::WaitDurable(LSN lsn) const {
     while (durable.load(std::memory_order_acquire) < lsn &&
            !failed.load(std::memory_order_acquire)) {
-        const Chunk* c = holding(lsn);
+        uint64_t gen = 0;
+        const Chunk* c = holding(lsn, gen);
         if (c == nullptr) {
             // Published between the two loads; the next load sees it.
             CpuRelax();
@@ -635,6 +641,12 @@ void ChunkRing::WaitDurable(LSN lsn) const {
         if (durable.load(std::memory_order_acquire) >= lsn ||
             failed.load(std::memory_order_acquire)) {
             return;
+        }
+        // Published before seq was read, short of lsn: its wake is spent, and
+        // the slot's next one is a whole ring away.
+        if (c->gen.load(std::memory_order_acquire) != gen ||
+            c->state.load(std::memory_order_acquire) == Free) {
+            continue;
         }
         // The first sleeper on an open chunk opens its batch window and wakes
         // a napping flusher, else it may sit until the window or nap expires.

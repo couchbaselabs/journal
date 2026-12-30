@@ -288,6 +288,24 @@ TEST_F(ScannerTest, GarbageAfterTheTailIsZeroedBeforeTheNextLifeWrites) {
     expectSame({a[0], b[0]}, scanAll(*d, base, InvalidLSN));
 }
 
+TEST_F(ScannerTest, AChunkHiddenByATornOneStaysGoneIfTheNextLifeWritesNothing) {
+    auto d = open();
+    std::vector<Rec> a, hidden;
+    LSN base = d->Start(), endA = 0, unused = 0;
+    std::string image = chunk(base, {"kept"}, 1, a, endA);
+    image.back() = 'x'; // The padding never landed; the next chunk did.
+    ASSERT_TRUE(d->Write(base, image));
+    LSN next = geometry().NextChunkBase(endA);
+    ASSERT_TRUE(d->Write(next, chunk(next, {"hidden"}, 1, hidden, unused)));
+
+    for (int life = 0; life < 2; life++) {
+        d.reset();
+        d = open();
+        EXPECT_EQ(endA, rec.tail) << "life " << life;
+        expectSame(a, scanAll(*d, base, InvalidLSN));
+    }
+}
+
 TEST_F(ScannerTest, MaxSizeRecordSpansWindowRefills) {
     auto d = open();
     std::vector<Rec> want;

@@ -14,6 +14,7 @@
 #include <filesystem>
 #include <map>
 #include <mutex>
+#include <optional>
 #include <thread>
 #include <vector>
 
@@ -438,8 +439,13 @@ struct LogDirectory::Impl {
     Status stampEpoch(uint64_t id);
 
     // Zeroes the rest of the tail's block so a torn chunk's leftovers cannot
-    // read as a torn record ahead of the next life's chunks.
-    Status cleanTail(LSN tail);
+    // read as a torn record ahead of the next life's chunks. They also hid
+    // any whole chunk at `next`, where that life starts, so its first block
+    // is wiped before them: else it would be read if that life crashes
+    // before its first write lands. None if next's segment does not exist.
+    Status cleanTail(LSN tail, std::optional<LSN> next);
+    // Writes one block, durably.
+    Status writeBlock(LSN at, const AlignedBuffer& block);
     // Writes a pad record at a block-aligned tail that sits inside a torn
     // chunk, so the boundary the next life starts at is a derivable one.
     Status sealTail(LSN tail, uint32_t epoch);
@@ -521,32 +527,52 @@ Status LogDirectory::Impl::stampEpoch(uint64_t id) {
     return s ? closed : s;
 }
 
-Status LogDirectory::Impl::cleanTail(LSN tail) {
+Status LogDirectory::Impl::cleanTail(LSN tail, std::optional<LSN> next) {
     const uint64_t inBlock = tail % BlockSize;
     if (inBlock == 0) {
         return Status::OK();
     }
     const LSN blockStart = tail - inBlock;
-    auto f = config.FS.MakeFile(segmentPath(geometry.SegmentOf(tail)));
-    Status s = f->Open(File::ReadWrite);
-    if (!s) {
-        return s;
-    }
     AlignedBuffer block(BlockSize);
-    size_t n = 0;
-    s = f->Read(
-            geometry.OffsetInSegment(blockStart), BlockSize, block.data, &n);
-    if (!s) {
-        return s;
+    {
+        auto f = config.FS.MakeFile(segmentPath(geometry.SegmentOf(tail)));
+        Status s = f->Open(File::ReadOnly);
+        if (!s) {
+            return s;
+        }
+        size_t n = 0;
+        s = f->Read(geometry.OffsetInSegment(blockStart),
+                    BlockSize,
+                    block.data,
+                    &n);
+        Status closed = f->Close();
+        if (!s || !closed) {
+            return s ? closed : s;
+        }
     }
     const char* rest = block.data + inBlock;
     if (std::all_of(rest, rest + (BlockSize - inBlock), [](char c) {
             return c == 0;
         })) {
-        return f->Close();
+        return Status::OK();
+    }
+    if (next) {
+        Status s = writeBlock(*next, AlignedBuffer(BlockSize));
+        if (!s) {
+            return s;
+        }
     }
     memset(block.data + inBlock, 0, BlockSize - inBlock);
-    s = f->Write(geometry.OffsetInSegment(blockStart), block.data, BlockSize);
+    return writeBlock(blockStart, block);
+}
+
+Status LogDirectory::Impl::writeBlock(LSN at, const AlignedBuffer& block) {
+    auto f = config.FS.MakeFile(segmentPath(geometry.SegmentOf(at)));
+    Status s = f->Open(File::ReadWrite);
+    if (!s) {
+        return s;
+    }
+    s = f->Write(geometry.OffsetInSegment(at), block.data, BlockSize);
     if (s) {
         s = f->Sync();
     }
@@ -555,11 +581,6 @@ Status LogDirectory::Impl::cleanTail(LSN tail) {
 }
 
 Status LogDirectory::Impl::sealTail(LSN tail, uint32_t epoch) {
-    auto f = config.FS.MakeFile(segmentPath(geometry.SegmentOf(tail)));
-    Status s = f->Open(File::ReadWrite);
-    if (!s) {
-        return s;
-    }
     AlignedBuffer block(BlockSize);
     EncodeRecord(reinterpret_cast<std::byte*>(block.data),
                  tail,
@@ -568,12 +589,7 @@ Status LogDirectory::Impl::sealTail(LSN tail, uint32_t epoch) {
                  Pad,
                  epoch,
                  Slice());
-    s = f->Write(geometry.OffsetInSegment(tail), block.data, BlockSize);
-    if (s) {
-        s = f->Sync();
-    }
-    Status closed = f->Close();
-    return s ? closed : s;
+    return writeBlock(tail, block);
 }
 
 int LogDirectory::Impl::writeFlags() const {
@@ -889,7 +905,13 @@ Status LogDirectory::Open(const Config& config,
         if (readOnly) {
             // Nothing is repaired: the tail is where the scan stopped.
         } else if (rec.tail % BlockSize != 0) {
-            s = impl->cleanTail(rec.tail);
+            const bool exists =
+                    std::binary_search(listing.live.begin(),
+                                       listing.live.end(),
+                                       impl->geometry.SegmentOf(rec.next));
+            s = impl->cleanTail(
+                    rec.tail,
+                    exists ? std::optional<LSN>(rec.next) : std::nullopt);
         } else if (scan.impl->stoppedInsideChunk()) {
             // The pad carries this life's epoch, so whatever the torn chunk
             // left beyond it reads as a ghost.

@@ -400,9 +400,12 @@ Status ChunkRing::Rotate(LSN& newSegmentStart, bool& rotated) {
         const uint64_t pos =
                 c.tail.fetch_add(capacity, std::memory_order_acq_rel);
         if (pos >= capacity) {
-            // A writer is closing this chunk: wait for the next one.
+            // Another thread is closing this chunk, or rotate has made it
+            // active and not yet reopened its tail. No new generation follows
+            // the second, so the wait must end for either.
             c.pins.fetch_sub(1, std::memory_order_release);
             while (activeGen.load(std::memory_order_acquire) == idx &&
+                   c.tail.load(std::memory_order_acquire) >= capacity &&
                    !failed.load(std::memory_order_acquire)) {
                 std::this_thread::yield();
             }
